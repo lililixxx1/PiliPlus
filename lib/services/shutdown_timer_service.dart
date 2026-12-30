@@ -8,6 +8,8 @@ import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:collection/collection.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPicker;
@@ -42,7 +44,17 @@ class ShutdownTimerService {
   Timer? _shutdownTimer;
   bool get isActive => _shutdownTimer?.isActive ?? false;
   int _durationInMinutes = 0;
-  _ShutdownType _shutdownType = .pause;
+  late _ShutdownType _shutdownType = _loadShutdownType();
+
+  static _ShutdownType _loadShutdownType() {
+    final value = GStorage.setting.get(SettingBoxKey.shutdownType);
+    if (value is int &&
+        value >= 0 &&
+        value < _ShutdownType.values.length) {
+      return _ShutdownType.values[value];
+    }
+    return .pause;
+  }
 
   bool _isWaiting = false;
   bool get isWaiting => _isWaiting;
@@ -333,6 +345,10 @@ class ShutdownTimerService {
                             (e) => ActionRowLineItem(
                               onTap: () {
                                 _shutdownType = e;
+                                GStorage.setting.put(
+                                  SettingBoxKey.shutdownType,
+                                  e.index,
+                                );
                                 (context as Element).markNeedsBuild();
                               },
                               text: ' ${e.label} ',
