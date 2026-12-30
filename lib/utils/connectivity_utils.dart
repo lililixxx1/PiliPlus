@@ -28,4 +28,17 @@ abstract final class ConnectivityUtils {
       return true;
     }
   }
+
+  static Future<bool> get isConnected async {
+    try {
+      if (!PlatformUtils.isMobile) {
+        return true;
+      }
+      final results = await Connectivity().checkConnectivity();
+      return results.isNotEmpty &&
+          results.any((e) => e != ConnectivityResult.none);
+    } catch (_) {
+      return true;
+    }
+  }
 }

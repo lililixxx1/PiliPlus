@@ -748,6 +748,22 @@ class VideoDetailController extends GetxController
       volume: volume,
       autoFullScreenFlag: autoFullScreenFlag,
       rotate: _rotate,
+      onRefreshUrl: isFileSource
+          ? null
+          : () async {
+              if (isClosed) return;
+              playedTime =
+                  plPlayerController.videoPlayerController?.state.position ??
+                  playedTime;
+              await queryVideoUrl(fromReset: true);
+            },
+      onRestoreVideo: () {
+        if (isClosed) return;
+        playedTime =
+            plPlayerController.videoPlayerController?.state.position ??
+            playedTime;
+        playerInit(autoplay: plPlayerController.playerStatus.isPlaying);
+      },
     );
 
     if (isClosed) return;

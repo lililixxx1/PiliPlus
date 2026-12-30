@@ -35,6 +35,7 @@ import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/asset_utils.dart';
+import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
@@ -54,7 +55,6 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:canvas_danmaku/canvas_danmaku.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart'
     show DeviceOrientation, HapticFeedback, KeyDownEvent;
@@ -181,6 +181,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 听视频
   late final RxBool onlyPlayAudio = false.obs;
+
+  static const int _maxRetryCount = 3;
+  int _retryCount = 0;
+  Timer? _retryTimer;
+  bool _isRefreshingUrl = false;
+  bool _userPaused = false;
+  Future<void> Function()? _onRefreshUrl;
+
+  static const Duration _bgAudioOnlyDelay = Duration(seconds: 5);
+  bool _bgAudioOnly = false;
+  Timer? _bgAudioOnlyTimer;
+  VoidCallback? _onRestoreVideo;
 
   /// 镜像
   late final RxBool flipX = false.obs;
@@ -729,9 +741,22 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Volume? volume,
     bool autoFullScreenFlag = false,
     int? rotate,
+    Future<void> Function()? onRefreshUrl,
+    VoidCallback? onRestoreVideo,
   }) async {
     try {
       _processing = true;
+      final isSameMedia =
+          _bvid == bvid && this.cid == cid && this.isLive == isLive;
+      if (!_isRefreshingUrl || !isSameMedia) {
+        _retryCount = 0;
+      }
+      _cancelRetryTimer();
+      _onRefreshUrl = onRefreshUrl;
+      _onRestoreVideo = onRestoreVideo;
+      if (visible && _bgAudioOnly) {
+        _bgAudioOnly = false;
+      }
       this.isLive = isLive;
       _videoType = videoType ?? VideoType.ugc;
       this.width = width;
@@ -757,6 +782,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _videoPlayerController!.state.playing) {
         await pause(notify: false);
       }
+      _userPaused = !autoplay;
 
       if (_playerCount == 0) {
         return;
@@ -936,7 +962,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     String video = dataSource.videoSource;
     if (dataSource.audioSource case final audio? when (audio.isNotEmpty)) {
-      if (onlyPlayAudio.value) {
+      if (onlyPlayAudio.value || _bgAudioOnly) {
         video = audio;
       } else {
         // dely_open need provide length
@@ -964,7 +990,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   Future<void>? refreshPlayer() {
-    if (dataSource is FileSource) {
+    if (dataStatus.value == .none || dataSource is FileSource) {
       return null;
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
@@ -973,6 +999,138 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return ctr.open(media, play: true);
     }
     return null;
+  }
+
+  void _cancelRetryTimer() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
+
+  void _scheduleErrorRetry() {
+    if (_playerCount == 0 ||
+        dataStatus.value == .none ||
+        dataSource is FileSource ||
+        _videoPlayerController == null ||
+        _videoPlayerController!.disposed ||
+        _userPaused ||
+        playerStatus.isCompleted ||
+        _retryTimer?.isActive == true ||
+        _isRefreshingUrl) {
+      return;
+    }
+    if (_retryCount >= _maxRetryCount) {
+      SmartDialog.showToast('多次重试失败，已暂停播放');
+      pause();
+      return;
+    }
+    final delaySeconds = 3 * (1 << _retryCount);
+    _retryTimer = Timer(Duration(seconds: delaySeconds), _executeErrorRetry);
+  }
+
+  Future<void> _executeErrorRetry() async {
+    _retryTimer = null;
+    if (_playerCount == 0 ||
+        dataStatus.value == .none ||
+        dataSource is FileSource ||
+        _videoPlayerController == null ||
+        _videoPlayerController!.disposed ||
+        _userPaused ||
+        playerStatus.isCompleted) {
+      return;
+    }
+    if (!isLive && buffered.value > 0) {
+      return;
+    }
+    final connected = await ConnectivityUtils.isConnected;
+    if (_playerCount == 0 ||
+        _videoPlayerController == null ||
+        _videoPlayerController!.disposed ||
+        _userPaused ||
+        playerStatus.isCompleted) {
+      return;
+    }
+    if (!connected) {
+      SmartDialog.showToast('网络已断开，已暂停播放');
+      await pause();
+      return;
+    }
+    _retryCount++;
+    SmartDialog.showToast(
+      '视频链接打开失败，重试中 ($_retryCount/$_maxRetryCount)',
+      displayTime: const Duration(milliseconds: 800),
+    );
+    final onRefreshUrl = _onRefreshUrl;
+    if (!isLive && onRefreshUrl != null) {
+      _isRefreshingUrl = true;
+      try {
+        await onRefreshUrl();
+      } finally {
+        _isRefreshingUrl = false;
+      }
+    } else {
+      await refreshPlayer();
+    }
+  }
+
+  void _cancelBgAudioOnlyTimer() {
+    _bgAudioOnlyTimer?.cancel();
+    _bgAudioOnlyTimer = null;
+  }
+
+  void onEnterBackground() {
+    if (!PlatformUtils.isMobile) return;
+    _cancelBgAudioOnlyTimer();
+    if (!continuePlayInBackground.value ||
+        isLive ||
+        isPipMode ||
+        onlyPlayAudio.value ||
+        _bgAudioOnly ||
+        dataStatus.value == .none) {
+      return;
+    }
+    final player = _videoPlayerController;
+    if (player == null || player.disposed) return;
+    if (dataSource case FileSource(:final isMp4) when isMp4) return;
+    if (dataSource.audioSource?.isNotEmpty != true) return;
+
+    _bgAudioOnlyTimer = Timer(_bgAudioOnlyDelay, _applyBackgroundAudioOnly);
+  }
+
+  void _applyBackgroundAudioOnly() {
+    _bgAudioOnlyTimer = null;
+    if (visible ||
+        _playerCount == 0 ||
+        !continuePlayInBackground.value ||
+        isLive ||
+        isPipMode ||
+        onlyPlayAudio.value ||
+        _bgAudioOnly ||
+        dataStatus.value == .none) {
+      return;
+    }
+    final player = _videoPlayerController;
+    if (player == null || player.disposed) return;
+    if (dataSource case FileSource(:final isMp4) when isMp4) return;
+    if (dataSource.audioSource?.isNotEmpty != true) return;
+
+    _bgAudioOnly = true;
+    player.setProperty('file-local-options/vid', 'no');
+  }
+
+  void onEnterForeground() {
+    _cancelBgAudioOnlyTimer();
+    if (!_bgAudioOnly) return;
+    _bgAudioOnly = false;
+
+    if (onlyPlayAudio.value || isLive || _playerCount == 0) return;
+    final player = _videoPlayerController;
+    if (player == null || player.disposed) return;
+
+    if (player.state.tracks.video.length <= 2) {
+      _onRestoreVideo?.call();
+    } else {
+      player.setProperty('file-local-options/vid', 'auto');
+    }
   }
 
   // 开始播放
@@ -1070,6 +1228,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       stream.completed.listen((bool completed) {
         if (completed) {
           playerStatus = .completed;
+          _cancelRetryTimer();
           _startWakeLockTimer();
 
           for (final element in _statusListeners) {
@@ -1087,6 +1246,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (posInSeconds != this.position.value) {
           if (posInSeconds == 0 && playerStatus.isPlaying) {
             _updatePlaybackState(position: position);
+          }
+
+          if (_retryCount > 0 &&
+              playerStatus.isPlaying &&
+              !isBuffering.value &&
+              (isLive || buffered.value > 0)) {
+            _retryCount = 0;
           }
 
           this.position.value = posInSeconds;
@@ -1107,7 +1273,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }),
       stream.buffering.listen((bool buffering) {
         isBuffering.value = buffering;
-        if (!playerStatus.isCompleted) {
+        if (playerStatus.isPlaying) {
           _stopWakeLockTimer();
           _updatePlaybackState();
         }
@@ -1124,49 +1290,29 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
         })),
       stream.error.listen((String event) {
-        if (dataSource is FileSource &&
-            event.startsWith("Failed to open file")) {
+        if (dataStatus.value != .none &&
+            dataSource is FileSource &&
+            event.startsWith('Failed to open file')) {
           return;
         }
-        if (isLive) {
-          if (event.startsWith('tcp: ffurl_read returned ') ||
-              event.startsWith("Failed to open https://") ||
-              event.startsWith("Can not open external file https://")) {
-            Timer(const Duration(milliseconds: 3000), refreshPlayer);
-          }
-          return;
-        }
-        if (event.startsWith("Failed to open https://") ||
-            event.startsWith("Can not open external file https://") ||
+        if (event.startsWith('Failed to open https://') ||
+            event.startsWith('Can not open external file https://') ||
             //tcp: ffurl_read returned 0xdfb9b0bb
             //tcp: ffurl_read returned 0xffffff99
             event.startsWith('tcp: ffurl_read returned ')) {
-          EasyThrottle.throttle(
-            'controllerStream.error.listen',
-            const Duration(milliseconds: 10000),
-            () => Timer(const Duration(milliseconds: 3000), () {
-              // if (kDebugMode) {
-              //   debugPrint("isBuffering.value: ${isBuffering.value}");
-              // }
-              // if (kDebugMode) {
-              //   debugPrint("_buffered.value: ${_buffered.value}");
-              // }
-              if (isBuffering.value && buffered.value == 0) {
-                SmartDialog.showToast(
-                  '视频链接打开失败，重试中',
-                  displayTime: const Duration(milliseconds: 500),
-                );
-                refreshPlayer();
-              }
-            }),
-          );
-        } else if (event.startsWith('Could not open codec')) {
+          _scheduleErrorRetry();
+          return;
+        }
+        if (isLive) {
+          return;
+        }
+        if (event.startsWith('Could not open codec')) {
           SmartDialog.showToast('无法加载解码器, $event，可能会切换至软解');
-        } else if (!onlyPlayAudio.value) {
-          if (event.startsWith("error running") ||
-              event.startsWith("Failed to open .") ||
-              event.startsWith("Cannot open") ||
-              event.startsWith("Can not open")) {
+        } else if (!onlyPlayAudio.value && !_bgAudioOnly) {
+          if (event.startsWith('error running') ||
+              event.startsWith('Failed to open .') ||
+              event.startsWith('Cannot open') ||
+              event.startsWith('Can not open')) {
             return;
           }
           if (!kDebugMode) {
@@ -1224,6 +1370,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 播放视频
   Future<void> play({bool repeat = false, bool hideControls = true}) async {
     if (_playerCount == 0) return;
+    _userPaused = false;
+    if (!_isRefreshingUrl && _retryCount >= _maxRetryCount) {
+      _retryCount = 0;
+    }
     // 播放时自动隐藏控制条
     if (hideControls) controls = false;
     // repeat为true，将从头播放
@@ -1240,6 +1390,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
+    _userPaused = true;
+    _cancelRetryTimer();
     await _videoPlayerController?.pause();
     playerStatus = .paused;
 
@@ -1714,6 +1866,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       WindowController.instance.window?.isAlwaysOnTop = false;
     }
 
+    _cancelRetryTimer();
+    _retryCount = 0;
+    _isRefreshingUrl = false;
+    _userPaused = false;
+    _onRefreshUrl = null;
+    _cancelBgAudioOnlyTimer();
+    _bgAudioOnly = false;
+    _onRestoreVideo = null;
     _removeListeners();
     _positionListeners.clear();
     _statusListeners.clear();
@@ -1867,6 +2027,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       setPlayCallBack(null);
 
       if (Platform.isAndroid && _playerCount <= 1) {
+        _cancelBgAudioOnlyTimer();
+        _bgAudioOnly = false;
         _disableAutoEnterPip();
         if (!setSystemBrightness) {
           ScreenBrightnessPlatform.instance.resetApplicationScreenBrightness();
