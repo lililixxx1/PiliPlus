@@ -1263,7 +1263,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           if (_retryCount > 0 &&
               playerStatus.isPlaying &&
               !isBuffering.value &&
-              (isLive || buffered.value > position.value)) {
+              (isLive || buffered.value > posInSeconds)) {
             _retryCount = 0;
           }
 
