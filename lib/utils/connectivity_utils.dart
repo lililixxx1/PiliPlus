@@ -35,8 +35,9 @@ abstract final class ConnectivityUtils {
         return true;
       }
       final results = await Connectivity().checkConnectivity();
-      return results.isNotEmpty &&
-          results.any((e) => e != ConnectivityResult.none);
+      return results.any(
+        (e) => e != ConnectivityResult.none && e != ConnectivityResult.vpn,
+      );
     } catch (_) {
       return true;
     }

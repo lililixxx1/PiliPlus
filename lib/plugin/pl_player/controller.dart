@@ -1006,6 +1006,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _retryTimer = null;
   }
 
+  static bool _isNetworkError(String event) {
+    return event.startsWith('Failed to open https://') ||
+        event.startsWith('Failed to open http://') ||
+        event.startsWith('Can not open external file https://') ||
+        event.startsWith('Can not open external file http://') ||
+        event.startsWith('tcp: ') ||
+        event.startsWith('tls: ') ||
+        event.startsWith('https: ') ||
+        event.startsWith('http: ') ||
+        event.startsWith('Seek failed');
+  }
+
   void _scheduleErrorRetry() {
     if (_playerCount == 0 ||
         dataStatus.value == .none ||
@@ -1038,7 +1050,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         playerStatus.isCompleted) {
       return;
     }
-    if (!isLive && buffered.value > 0) {
+    if (!isLive && !isBuffering.value && buffered.value > position.value + 2) {
       return;
     }
     final connected = await ConnectivityUtils.isConnected;
@@ -1251,7 +1263,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           if (_retryCount > 0 &&
               playerStatus.isPlaying &&
               !isBuffering.value &&
-              (isLive || buffered.value > 0)) {
+              (isLive || buffered.value > position.value)) {
             _retryCount = 0;
           }
 
@@ -1295,11 +1307,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             event.startsWith('Failed to open file')) {
           return;
         }
-        if (event.startsWith('Failed to open https://') ||
-            event.startsWith('Can not open external file https://') ||
-            //tcp: ffurl_read returned 0xdfb9b0bb
-            //tcp: ffurl_read returned 0xffffff99
-            event.startsWith('tcp: ffurl_read returned ')) {
+        if (_isNetworkError(event)) {
           _scheduleErrorRetry();
           return;
         }
