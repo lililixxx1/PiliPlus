@@ -3,6 +3,7 @@ import 'package:PiliPlus/pages/article_list/view.dart';
 import 'package:PiliPlus/pages/audio/view.dart';
 import 'package:PiliPlus/pages/blacklist/view.dart';
 import 'package:PiliPlus/pages/bubble/view.dart';
+import 'package:PiliPlus/pages/content_search/view.dart';
 import 'package:PiliPlus/pages/danmaku_block/view.dart';
 import 'package:PiliPlus/pages/dlna/view.dart';
 import 'package:PiliPlus/pages/download/download/view.dart';
@@ -96,6 +97,8 @@ class Routes {
     GetPage(name: '/search', page: () => const SearchPage()),
     // 搜索结果
     GetPage(name: '/searchResult', page: () => const SearchResultPage()),
+    // 内容层搜索
+    GetPage(name: '/contentSearch', page: () => const ContentSearchPage()),
     // 动态
     GetPage(name: '/dynamics', page: () => const DynamicsPage()),
     // 动态详情

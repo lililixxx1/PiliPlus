@@ -1,0 +1,409 @@
+import 'package:PiliPlus/http/fav.dart';
+import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/http/search.dart';
+import 'package:PiliPlus/models/common/search/video_search_type.dart';
+import 'package:PiliPlus/models_new/fav/fav_folder/list.dart';
+import 'package:PiliPlus/models_new/video/video_detail/dimension.dart';
+import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
+import 'package:PiliPlus/pages/content_search/models/search_options.dart';
+import 'package:PiliPlus/pages/content_search/models/search_result.dart';
+import 'package:PiliPlus/pages/content_search/services/content_bili_api.dart';
+import 'package:PiliPlus/pages/content_search/services/content_search_cache.dart';
+import 'package:PiliPlus/pages/content_search/services/content_search_engine.dart';
+import 'package:PiliPlus/pages/content_search/services/fetch_scheduler.dart';
+import 'package:PiliPlus/pages/content_search/services/llm_service.dart';
+import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
+import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart';
+
+class ContentSearchController extends GetxController {
+  ContentSearchController({
+    ContentSearchEngine? engine,
+    ContentSearchCache? cache,
+    LlmService? llmService,
+  }) : cache = cache ?? ContentSearchCache(),
+       llmService = llmService ?? LlmService(),
+       _engineOverride = engine;
+
+  final ContentSearchCache cache;
+  final LlmService llmService;
+  final ContentSearchEngine? _engineOverride;
+  late final ContentSearchEngine engine =
+      _engineOverride ??
+      ContentSearchEngine(
+        api: const PiliContentBiliApi(),
+        cache: cache,
+        onRefreshWbiKeys: PiliContentBiliApi.invalidateWbiCache,
+      );
+
+  final queryController = TextEditingController();
+  final scopeTargetController = TextEditingController();
+  final matchPatternController = TextEditingController();
+  final aiQuestionController = TextEditingController();
+
+  final Rx<ContentSearchScope> scope = ContentSearchScope.all.obs;
+  final RxSet<ContentSource> sources = <ContentSource>{...ContentSource.all}.obs;
+  final RxBool isRegex = false.obs;
+  final RxBool cacheOnly = false.obs;
+  final RxBool includeAllParts = false.obs;
+  final RxBool summaryFallbackOnly = false.obs;
+  final RxInt concurrency = 3.obs;
+  final RxInt candidateLimit = 20.obs;
+  final Rx<ArchiveFilterType> order = ArchiveFilterType.totalrank.obs;
+  final Rx<VideoDurationType> duration = VideoDurationType.all.obs;
+  final Rx<ContentFetchAccountSelection> accountSelection =
+      const ContentFetchAccountSelection.main().obs;
+
+  final Rx<LlmConfig> llmConfig = const LlmConfig().obs;
+  final RxList<FavFolderInfo> favFolders = <FavFolderInfo>[].obs;
+  final RxBool isLoadingFavFolders = false.obs;
+  final RxBool showAdvanced = false.obs;
+
+  final RxBool isSearching = false.obs;
+  final Rxn<ContentSearchProgress> progress = Rxn<ContentSearchProgress>();
+  final Rxn<ContentSearchReport> report = Rxn<ContentSearchReport>();
+  final Rx<CacheStats> cacheStats = const CacheStats(
+    metaCount: 0,
+    contentCount: 0,
+    approxBytes: 0,
+  ).obs;
+
+  final RxBool aiLoading = false.obs;
+  final RxString aiAnswer = ''.obs;
+  final RxString aiError = ''.obs;
+  final RxList<String> availableModels = <String>[].obs;
+  final RxBool isFetchingModels = false.obs;
+
+  FetchScheduler? _activeScheduler;
+  CancelToken? _aiCancelToken;
+
+  @override
+  void onInit() {
+    super.onInit();
+    final initialKeyword = Get.parameters['keyword']?.trim() ?? '';
+    if (initialKeyword.isNotEmpty) {
+      queryController.text = initialKeyword;
+    }
+
+    final savedConcurrency =
+        GStorage.setting.get(
+          SettingBoxKey.contentSearchConcurrency,
+          defaultValue: 3,
+        ) as int;
+    concurrency.value = savedConcurrency.clamp(1, 5);
+
+    final savedAccount =
+        GStorage.setting.get(SettingBoxKey.contentSearchAccountMid) as String?;
+    accountSelection.value =
+        ContentFetchAccountSelection.fromStorageValue(savedAccount);
+
+    llmConfig.value = LlmConfig.loadFromBox(GStorage.setting);
+    refreshCacheStats();
+    loadUserFavFolders();
+  }
+
+  @override
+  void onClose() {
+    _activeScheduler?.cancel();
+    _aiCancelToken?.cancel();
+    queryController.dispose();
+    scopeTargetController.dispose();
+    matchPatternController.dispose();
+    aiQuestionController.dispose();
+    super.onClose();
+  }
+
+  List<LoginAccount> get loggedInAccounts => Accounts.account.values.toList();
+
+  String get currentAccountLabel {
+    final sel = accountSelection.value;
+    return switch (sel.mode) {
+      .main =>
+        Accounts.main.isLogin ? '主账号 (${Accounts.main.mid})' : '主账号 (未登录)',
+      .anonymous => '匿名模式 (无字幕/AI总结)',
+      .specific =>
+        loggedInAccounts.any((a) => a.mid == sel.mid)
+            ? '指定小号 (${sel.mid})'
+            : '主账号 (原指定号已失效)',
+    };
+  }
+
+  Map<String, int> get knownVideoDurationsSec {
+    final map = <String, int>{};
+    final current = report.value;
+    if (current == null) return map;
+    for (final item in current.results) {
+      if (item.duration > 0) {
+        map[item.bvid] = item.duration;
+      }
+    }
+    return map;
+  }
+
+  void refreshCacheStats() {
+    try {
+      cacheStats.value = cache.getStats();
+    } catch (_) {}
+  }
+
+  Future<void> loadUserFavFolders() async {
+    if (!Accounts.main.isLogin || isLoadingFavFolders.value) return;
+    isLoadingFavFolders.value = true;
+    try {
+      final res = await FavHttp.allFavFolders(Accounts.main.mid);
+      if (res case Success(:final response)) {
+        favFolders.assignAll(response.list ?? const []);
+      }
+    } catch (_) {
+    } finally {
+      isLoadingFavFolders.value = false;
+    }
+  }
+
+  void toggleSource(ContentSource source) {
+    if (sources.contains(source)) {
+      if (sources.length > 1) {
+        sources.remove(source);
+      } else {
+        SmartDialog.showToast('至少保留一个数据源');
+      }
+    } else {
+      sources.add(source);
+    }
+  }
+
+  Future<void> setConcurrency(int value) async {
+    final clamped = value.clamp(1, 5);
+    concurrency.value = clamped;
+    await GStorage.setting.put(
+      SettingBoxKey.contentSearchConcurrency,
+      clamped,
+    );
+  }
+
+  Future<void> setAccountSelection(
+    ContentFetchAccountSelection selection,
+  ) async {
+    accountSelection.value = selection;
+    await GStorage.setting.put(
+      SettingBoxKey.contentSearchAccountMid,
+      selection.toStorageValue(),
+    );
+  }
+
+  Future<void> saveLlmConfig(LlmConfig config) async {
+    llmConfig.value = config;
+    await config.saveToBox(GStorage.setting);
+    SmartDialog.showToast('已保存 AI 配置');
+  }
+
+  Future<void> fetchModelsFor(LlmConfig config) async {
+    if (isFetchingModels.value) return;
+    isFetchingModels.value = true;
+    try {
+      final list = await llmService.listModels(config);
+      availableModels.assignAll(list);
+      SmartDialog.showToast(
+        list.isEmpty ? '连接成功，未返回模型列表' : '已获取 ${list.length} 个模型',
+      );
+    } catch (e) {
+      SmartDialog.showToast('获取模型失败: $e');
+    } finally {
+      isFetchingModels.value = false;
+    }
+  }
+
+  Future<void> pruneCache() async {
+    final removed = await cache.pruneExpired();
+    refreshCacheStats();
+    SmartDialog.showToast('已清理 $removed 条过期或损坏缓存');
+  }
+
+  Future<void> clearCache() async {
+    await cache.clearAll();
+    refreshCacheStats();
+    SmartDialog.showToast('已清空全部内容层缓存');
+  }
+
+  ContentSearchOptions buildOptions() {
+    final matchOverride = matchPatternController.text.trim();
+    return ContentSearchOptions(
+      query: queryController.text.trim(),
+      matchPattern: matchOverride.isNotEmpty ? matchOverride : null,
+      scope: scope.value,
+      scopeTarget: scopeTargetController.text.trim(),
+      sources: {...sources},
+      isRegex: isRegex.value,
+      cacheOnly: cacheOnly.value,
+      includeAllParts: includeAllParts.value,
+      candidateLimit: candidateLimit.value,
+      maxPages: candidateLimit.value > 20 ? 3 : 2,
+      concurrency: concurrency.value,
+      order: order.value,
+      duration: duration.value,
+      summaryFallbackOnly: summaryFallbackOnly.value,
+      accountSelection: accountSelection.value,
+    );
+  }
+
+  Future<void> startSearch() async {
+    if (isSearching.value) return;
+    final options = buildOptions();
+    if (options.effectiveMatchPattern.isEmpty) {
+      SmartDialog.showToast('请输入搜索关键词或匹配表达式');
+      return;
+    }
+    if (!options.cacheOnly &&
+        options.scope.needsTarget &&
+        options.scopeTarget.isEmpty) {
+      SmartDialog.showToast('请输入${options.scope.label}目标');
+      return;
+    }
+    if (!options.cacheOnly &&
+        options.scope == .all &&
+        options.query.isEmpty) {
+      SmartDialog.showToast('全站搜索请输入搜索关键词');
+      return;
+    }
+
+    FocusManager.instance.primaryFocus?.unfocus();
+    isSearching.value = true;
+    progress.value = null;
+
+    final scheduler = FetchScheduler(
+      maxConcurrency: options.effectiveConcurrency,
+      requestBudget: options.requestBudget,
+      onRefreshWbiKeys: PiliContentBiliApi.invalidateWbiCache,
+    );
+    _activeScheduler = scheduler;
+
+    try {
+      final result = await engine.search(
+        options,
+        onProgress: (p) => progress.value = p,
+        schedulerOverride: scheduler,
+      );
+      report.value = result;
+      refreshCacheStats();
+      if (result.stoppedReason != null) {
+        SmartDialog.showToast(result.stoppedReason!.label);
+      }
+    } catch (e) {
+      SmartDialog.showToast('检索异常: $e');
+    } finally {
+      _activeScheduler = null;
+      isSearching.value = false;
+    }
+  }
+
+  void stopSearch() {
+    _activeScheduler?.cancel();
+  }
+
+  Future<SingleVideoReadResult> readVideo(String bvid, {int part = 1}) {
+    return engine.readSingleVideo(
+      bvid,
+      part: part,
+      accountSelection: accountSelection.value,
+    );
+  }
+
+  Future<void> askAi({String? question}) async {
+    final currentReport = report.value;
+    if (currentReport == null || currentReport.results.isEmpty) {
+      SmartDialog.showToast('请先执行检索并获得命中结果');
+      return;
+    }
+    final q = (question ?? aiQuestionController.text).trim();
+    if (q.isEmpty) {
+      SmartDialog.showToast('请输入想让 AI 综合回答的问题');
+      return;
+    }
+    aiQuestionController.text = q;
+    _aiCancelToken?.cancel();
+    final cancelToken = CancelToken();
+    _aiCancelToken = cancelToken;
+
+    aiLoading.value = true;
+    aiError.value = '';
+    aiAnswer.value = '';
+
+    try {
+      final answer = await llmService.ask(
+        config: llmConfig.value,
+        question: q,
+        results: currentReport.results,
+        cancelToken: cancelToken,
+      );
+      aiAnswer.value = answer;
+    } catch (e) {
+      aiError.value = e.toString();
+    } finally {
+      if (_aiCancelToken == cancelToken) {
+        _aiCancelToken = null;
+      }
+      aiLoading.value = false;
+    }
+  }
+
+  void cancelAi() {
+    _aiCancelToken?.cancel();
+  }
+
+  Future<void> jumpToVideo({
+    required String bvid,
+    int? aid,
+    int? cid,
+    int? progressMs,
+    String? title,
+    String? cover,
+    Dimension? dimension,
+  }) async {
+    var resolvedCid = cid;
+    var resolvedDim = dimension;
+    var resolvedAid = aid;
+    var resolvedTitle = title;
+    var resolvedCover = cover;
+
+    final meta = cache.getMeta(bvid);
+    if (meta != null) {
+      resolvedCid ??= meta.pages.firstOrNull?.cid;
+      resolvedDim ??= meta.toDimension(resolvedCid);
+      resolvedAid ??= meta.aid;
+      resolvedTitle ??= meta.title;
+      resolvedCover ??= meta.cover;
+    }
+
+    if (resolvedCid == null || resolvedCid <= 0) {
+      SmartDialog.showLoading(msg: '正在解析视频信息…');
+      try {
+        final pageItem = await SearchHttp.ab2cWithDimension(bvid: bvid);
+        resolvedCid = pageItem?.cid;
+        resolvedDim ??= pageItem?.dimension;
+      } finally {
+        SmartDialog.dismiss();
+      }
+    }
+
+    if (resolvedCid == null || resolvedCid <= 0) {
+      SmartDialog.showToast('无法获取视频 cid');
+      return;
+    }
+
+    await PageUtils.toVideoPage(
+      bvid: bvid,
+      aid: resolvedAid,
+      cid: resolvedCid,
+      cover: resolvedCover,
+      title: resolvedTitle,
+      progress: progressMs,
+      dimension: resolvedDim,
+    );
+  }
+}

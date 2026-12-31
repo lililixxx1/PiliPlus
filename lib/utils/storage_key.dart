@@ -261,7 +261,13 @@ abstract final class SettingBoxKey {
       saveReply = 'saveReply',
       appFont = 'appFont',
       foldDepth = 'foldDepth',
-      shutdownType = 'shutdownType';
+      shutdownType = 'shutdownType',
+      contentSearchLlmProvider = 'contentSearchLlmProvider',
+      contentSearchLlmBaseUrl = 'contentSearchLlmBaseUrl',
+      contentSearchLlmApiKey = 'contentSearchLlmApiKey',
+      contentSearchLlmModel = 'contentSearchLlmModel',
+      contentSearchConcurrency = 'contentSearchConcurrency',
+      contentSearchAccountMid = 'contentSearchAccountMid';
 }
 
 abstract final class LocalCacheKey {
