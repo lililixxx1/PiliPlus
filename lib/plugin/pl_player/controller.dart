@@ -184,6 +184,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   static const int _maxRetryCount = 3;
   int _retryCount = 0;
+  int _stablePlaySeconds = 0;
   Timer? _retryTimer;
   bool _isRefreshingUrl = false;
   bool _userPaused = false;
@@ -750,6 +751,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _bvid == bvid && this.cid == cid && this.isLive == isLive;
       if (!_isRefreshingUrl || !isSameMedia) {
         _retryCount = 0;
+        _stablePlaySeconds = 0;
       }
       _cancelRetryTimer();
       _onRefreshUrl = onRefreshUrl;
@@ -1006,12 +1008,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _retryTimer = null;
   }
 
-  static bool _isNetworkError(String event) {
-    return event.startsWith('Failed to open https://') ||
+  static bool _isNetworkError(String event, {required bool isLive}) {
+    if (event.startsWith('Failed to open https://') ||
         event.startsWith('Failed to open http://') ||
         event.startsWith('Can not open external file https://') ||
         event.startsWith('Can not open external file http://') ||
-        event.startsWith('tcp: ') ||
+        event.startsWith('tcp: ffurl_read returned ') ||
+        event.startsWith('tcp: Failed to resolve hostname')) {
+      return true;
+    }
+    if (isLive) {
+      return false;
+    }
+    return event.startsWith('tcp: ') ||
         event.startsWith('tls: ') ||
         event.startsWith('https: ') ||
         event.startsWith('http: ') ||
@@ -1050,7 +1059,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         playerStatus.isCompleted) {
       return;
     }
-    if (!isLive && !isBuffering.value && buffered.value > position.value + 2) {
+    if (isLive) {
+      if (!isBuffering.value && playerStatus.isPlaying) {
+        return;
+      }
+    } else if (!isBuffering.value && buffered.value > position.value + 2) {
       return;
     }
     final connected = await ConnectivityUtils.isConnected;
@@ -1067,12 +1080,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
     _retryCount++;
+    _stablePlaySeconds = 0;
     SmartDialog.showToast(
       '视频链接打开失败，重试中 ($_retryCount/$_maxRetryCount)',
       displayTime: const Duration(milliseconds: 800),
     );
     final onRefreshUrl = _onRefreshUrl;
-    if (!isLive && onRefreshUrl != null) {
+    if (onRefreshUrl != null) {
       _isRefreshingUrl = true;
       try {
         await onRefreshUrl();
@@ -1221,6 +1235,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
         } else {
           playerStatus = .paused;
+          _stablePlaySeconds = 0;
           _startWakeLockTimer();
           _disableAutoEnterPip();
           _updateIOSPip();
@@ -1260,11 +1275,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             _updatePlaybackState(position: position);
           }
 
-          if (_retryCount > 0 &&
-              playerStatus.isPlaying &&
-              !isBuffering.value &&
-              (isLive || buffered.value > posInSeconds)) {
-            _retryCount = 0;
+          if (_retryCount > 0) {
+            if (playerStatus.isPlaying &&
+                !isBuffering.value &&
+                (isLive || buffered.value > posInSeconds)) {
+              _stablePlaySeconds++;
+              if (_stablePlaySeconds >= (isLive ? 10 : 3)) {
+                _retryCount = 0;
+                _stablePlaySeconds = 0;
+              }
+            } else {
+              _stablePlaySeconds = 0;
+            }
           }
 
           this.position.value = posInSeconds;
@@ -1285,6 +1307,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }),
       stream.buffering.listen((bool buffering) {
         isBuffering.value = buffering;
+        if (buffering) {
+          _stablePlaySeconds = 0;
+        }
         if (playerStatus.isPlaying) {
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1307,7 +1332,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             event.startsWith('Failed to open file')) {
           return;
         }
-        if (_isNetworkError(event)) {
+        if (_isNetworkError(event, isLive: isLive)) {
           _scheduleErrorRetry();
           return;
         }
@@ -1399,6 +1424,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
     _userPaused = true;
+    _stablePlaySeconds = 0;
     _cancelRetryTimer();
     await _videoPlayerController?.pause();
     playerStatus = .paused;
@@ -1876,6 +1902,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     _cancelRetryTimer();
     _retryCount = 0;
+    _stablePlaySeconds = 0;
     _isRefreshingUrl = false;
     _userPaused = false;
     _onRefreshUrl = null;

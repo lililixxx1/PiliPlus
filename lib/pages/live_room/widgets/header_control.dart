@@ -183,10 +183,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
     return ComBtn(
       height: _kBtnHeight,
       tooltip: '仅播放音频',
-      onTap: () {
-        plPlayerController.onlyPlayAudio.toggle();
-        widget.onPlayAudio();
-      },
+      onTap: widget.onPlayAudio,
       icon: plPlayerController.onlyPlayAudio.value
           ? const Icon(
               size: 18,

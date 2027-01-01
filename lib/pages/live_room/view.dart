@@ -268,7 +268,7 @@ class _LiveRoomPageState extends State<LiveRoomPage>
           upName: roomInfoH5?.anchorInfo?.baseInfo?.uname,
           plPlayerController: plPlayerController,
           onSendDanmaku: liveController.onSendDanmaku,
-          onPlayAudio: liveController.queryLiveUrl,
+          onPlayAudio: liveController.toggleOnlyPlayAudio,
           isPortrait: isPortrait,
           liveController: liveController,
           onlineWidget: onlineWidget,

@@ -131,10 +131,37 @@ class LiveRoomController extends GetxController
       autoplay: autoplay,
       isVertical: isVertical.value,
       autoFullScreenFlag: autoFullScreenFlag,
+      onRefreshUrl: () async {
+        if (isClosed) return;
+        final ok = await queryLiveUrl(silent: true);
+        if (!ok && !isClosed) {
+          await plPlayerController.refreshPlayer();
+        }
+      },
     );
   }
 
-  Future<void> queryLiveUrl({bool autoFullScreenFlag = false}) async {
+  bool _isTogglingAudio = false;
+
+  Future<void> toggleOnlyPlayAudio() async {
+    if (_isTogglingAudio) return;
+    _isTogglingAudio = true;
+    final previous = plPlayerController.onlyPlayAudio.value;
+    plPlayerController.onlyPlayAudio.value = !previous;
+    try {
+      final ok = await queryLiveUrl();
+      if (!ok && !isClosed) {
+        plPlayerController.onlyPlayAudio.value = previous;
+      }
+    } finally {
+      _isTogglingAudio = false;
+    }
+  }
+
+  Future<bool> queryLiveUrl({
+    bool autoFullScreenFlag = false,
+    bool silent = false,
+  }) async {
     currentQn.value ??= .fromCode(
       await ConnectivityUtils.isWiFi
           ? Pref.liveQuality
@@ -147,13 +174,13 @@ class LiveRoomController extends GetxController
     );
     if (res case Success(:final response)) {
       if (response.liveStatus != 1) {
-        _showDialog('当前直播间未开播');
-        return;
+        if (!silent) _showDialog('当前直播间未开播');
+        return false;
       }
       final playurl = response.playurlInfo?.playurl;
       if (playurl == null) {
-        _showDialog('无法获取播放地址');
-        return;
+        if (!silent) _showDialog('无法获取播放地址');
+        return false;
       }
 
       // uid
@@ -181,8 +208,10 @@ class LiveRoomController extends GetxController
         if (!isLoaded.value && isMainLogin) _fetchBlockRules(),
       ]);
       isLoaded.value = true;
+      return true;
     } else {
-      _showDialog(res.toString());
+      if (!silent) _showDialog(res.toString());
+      return false;
     }
   }
 
