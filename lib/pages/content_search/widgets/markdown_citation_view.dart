@@ -449,30 +449,35 @@ class MarkdownCitationView extends StatelessWidget {
           ),
         ),
       ),
-      MdBlockquoteBlock(:final text) => Container(
-        width: .infinity,
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-          border: Border(
-            left: BorderSide(
-              color: colorScheme.primary.withValues(alpha: 0.75),
-              width: 3,
+      MdBlockquoteBlock(:final text) => ClipRRect(
+        borderRadius: const BorderRadius.only(
+          topRight: Radius.circular(6),
+          bottomRight: Radius.circular(6),
+        ),
+        child: Container(
+          width: .infinity,
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+            border: Border(
+              left: BorderSide(
+                color: colorScheme.primary.withValues(alpha: 0.75),
+                width: 3,
+              ),
             ),
           ),
-          borderRadius: const .horizontal(right: .circular(6)),
-        ),
-        padding: const .symmetric(horizontal: 10, vertical: 6),
-        child: Text.rich(
-          _buildInlinesSpan(
-            MarkdownParser.parseInlines(
-              text,
-              videoDurationsSec: videoDurationsSec,
-            ),
-            theme,
-            colorScheme,
-            baseStyle.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              fontSize: 13,
+          padding: const .symmetric(horizontal: 10, vertical: 6),
+          child: Text.rich(
+            _buildInlinesSpan(
+              MarkdownParser.parseInlines(
+                text,
+                videoDurationsSec: videoDurationsSec,
+              ),
+              theme,
+              colorScheme,
+              baseStyle.copyWith(
+                color: colorScheme.onSurfaceVariant,
+                fontSize: 13,
+              ),
             ),
           ),
         ),
