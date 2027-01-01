@@ -152,17 +152,23 @@ class _ContentSearchResultCardState extends State<ContentSearchResultCard> {
             const SizedBox(height: 4),
             Row(
               children: [
-                Text(
-                  '${result.bvid} · 共 ${result.hits.length} 条命中',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.outline,
-                    fontSize: 11,
+                Expanded(
+                  child: Text(
+                    '${result.bvid} · 共 ${result.hits.length} 条命中',
+                    maxLines: 1,
+                    overflow: .ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.outline,
+                      fontSize: 11,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 4),
                 if (remaining > 0 || (_expanded && result.hits.length > 3))
                   TextButton(
-                    style: const ButtonStyle(
+                    style: TextButton.styleFrom(
+                      padding: const .symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
                       visualDensity: .compact,
                       tapTargetSize: .shrinkWrap,
                     ),
@@ -173,7 +179,9 @@ class _ContentSearchResultCardState extends State<ContentSearchResultCard> {
                     ),
                   ),
                 TextButton.icon(
-                  style: const ButtonStyle(
+                  style: TextButton.styleFrom(
+                    padding: const .symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: Size.zero,
                     visualDensity: .compact,
                     tapTargetSize: .shrinkWrap,
                   ),

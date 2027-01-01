@@ -356,16 +356,22 @@ abstract class ContentBiliApi {
     required int mediaId,
     required String keyword,
     required int page,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   });
 
   Future<ScheduledApiResponse<CandidatePageResult>> listWatchLater({
     required String keyword,
     required int page,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   });
 
   Future<ScheduledApiResponse<CandidatePageResult>> listHistory({
     int? maxOid,
     int? viewAt,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   });
 
   Future<ScheduledApiResponse<CandidatePageResult>> listSeason({
@@ -617,7 +623,12 @@ class PiliContentBiliApi implements ContentBiliApi {
     required int mediaId,
     required String keyword,
     required int page,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   }) async {
+    final account = accountSelection.mode == .anonymous
+        ? AnonymousAccount()
+        : Accounts.main;
     final res = await Request().get(
       Api.favResourceList,
       queryParameters: {
@@ -630,7 +641,7 @@ class PiliContentBiliApi implements ContentBiliApi {
         'tid': 0,
         'platform': 'web',
       },
-      options: _opts(Accounts.main),
+      options: _opts(account),
     );
     final failure = classifyBiliResponse(res.statusCode, res.data);
     if (failure != .none) {
@@ -676,7 +687,12 @@ class PiliContentBiliApi implements ContentBiliApi {
   Future<ScheduledApiResponse<CandidatePageResult>> listWatchLater({
     required String keyword,
     required int page,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   }) async {
+    final account = accountSelection.mode == .anonymous
+        ? AnonymousAccount()
+        : Accounts.main;
     final params = await WbiSign.makSign({
       'pn': page,
       'ps': 20,
@@ -689,7 +705,7 @@ class PiliContentBiliApi implements ContentBiliApi {
     final res = await Request().get(
       Api.seeYouLater,
       queryParameters: params,
-      options: _opts(Accounts.main),
+      options: _opts(account),
     );
     final failure = classifyBiliResponse(res.statusCode, res.data);
     if (failure != .none) {
@@ -740,7 +756,12 @@ class PiliContentBiliApi implements ContentBiliApi {
   Future<ScheduledApiResponse<CandidatePageResult>> listHistory({
     int? maxOid,
     int? viewAt,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   }) async {
+    final account = accountSelection.mode == .anonymous
+        ? AnonymousAccount()
+        : Accounts.history;
     final res = await Request().get(
       Api.historyList,
       queryParameters: {
@@ -749,7 +770,7 @@ class PiliContentBiliApi implements ContentBiliApi {
         'max': maxOid ?? 0,
         'view_at': viewAt ?? 0,
       },
-      options: _opts(Accounts.history),
+      options: _opts(account),
     );
     final failure = classifyBiliResponse(res.statusCode, res.data);
     if (failure != .none) {

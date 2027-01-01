@@ -47,6 +47,8 @@ class ContentAiQaSheet extends StatelessWidget {
                       child: Obx(
                         () => Text(
                           'AI 综合问答 (${controller.llmConfig.value.provider.label})',
+                          maxLines: 1,
+                          overflow: .ellipsis,
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: theme.bold,
                           ),

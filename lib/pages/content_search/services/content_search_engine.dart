@@ -571,20 +571,44 @@ class ContentSearchEngine {
               mediaId: mediaId,
               keyword: '',
               page: page,
+              accountSelection: options.accountSelection,
             ),
             requiresLogin: true,
           );
         case .toview:
+          if (options.accountSelection.mode == .anonymous) {
+            errors.add(
+              const ContentSearchError(
+                stage: 'pool',
+                message: '匿名模式无法读取稍后再看，请在右上角设置中切换登录账号',
+              ),
+            );
+            return const [];
+          }
           res = await scheduler.executeApi(
             () => api.listWatchLater(
               keyword: '',
               page: page,
+              accountSelection: options.accountSelection,
             ),
             requiresLogin: true,
           );
         case .history:
+          if (options.accountSelection.mode == .anonymous) {
+            errors.add(
+              const ContentSearchError(
+                stage: 'pool',
+                message: '匿名模式无法读取观看历史，请在右上角设置中切换登录账号',
+              ),
+            );
+            return const [];
+          }
           res = await scheduler.executeApi(
-            () => api.listHistory(maxOid: histMaxOid, viewAt: histViewAt),
+            () => api.listHistory(
+              maxOid: histMaxOid,
+              viewAt: histViewAt,
+              accountSelection: options.accountSelection,
+            ),
             requiresLogin: true,
           );
         case .season:

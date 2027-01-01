@@ -248,7 +248,14 @@ class LlmService {
       ..writeln('以下是 B 站内容层检索命中的相关视频片段与时间戳：')
       ..writeln();
 
-    final limited = results.take(maxVideos).toList();
+    final withTimestamp = results
+        .where((r) => r.hits.any((h) => h.fromSec != null))
+        .toList();
+    final withoutTimestamp = results
+        .where((r) => !r.hits.any((h) => h.fromSec != null))
+        .toList();
+    final prioritized = [...withTimestamp, ...withoutTimestamp];
+    final limited = prioritized.take(maxVideos).toList();
     for (var i = 0; i < limited.length; i++) {
       final item = limited[i];
       final header = StringBuffer()

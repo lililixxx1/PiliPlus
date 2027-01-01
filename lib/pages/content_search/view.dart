@@ -87,7 +87,7 @@ class _ContentSearchPageState extends State<ContentSearchPage> {
           textInputAction: .search,
           onSubmitted: (_) => _controller.startSearch(),
           decoration: const InputDecoration(
-            hintText: '搜索字幕 / AI总结 / 简介 / 标签…',
+            hintText: '搜字幕 / AI总结 / 简介',
             border: InputBorder.none,
             visualDensity: .standard,
           ),
@@ -176,6 +176,30 @@ class _ContentSearchPageState extends State<ContentSearchPage> {
   Widget _buildBody(ThemeData theme, ColorScheme colorScheme) {
     final rep = _controller.report.value;
     if (rep == null) {
+      if (_controller.isSearching.value) {
+        return Center(
+          child: Padding(
+            padding: const .all(24),
+            child: Column(
+              mainAxisSize: .min,
+              children: [
+                const SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '正在检索内容层…',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colorScheme.outline,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
       return Center(
         child: Padding(
           padding: const .all(24),

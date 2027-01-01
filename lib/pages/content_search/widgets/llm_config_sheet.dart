@@ -233,6 +233,9 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                   Expanded(
                     child: Obx(
                       () => OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const .symmetric(horizontal: 10),
+                        ),
                         icon: ctrl.isFetchingModels.value
                             ? const SizedBox(
                                 width: 14,
@@ -242,7 +245,11 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                                 ),
                               )
                             : const Icon(Icons.cloud_sync_outlined, size: 16),
-                        label: const Text('测试并拉取模型'),
+                        label: const Text(
+                          '测试/拉取模型',
+                          maxLines: 1,
+                          overflow: .ellipsis,
+                        ),
                         onPressed: ctrl.isFetchingModels.value
                             ? null
                             : () => ctrl.fetchModelsFor(_buildDraft()),

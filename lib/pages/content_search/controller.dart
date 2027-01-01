@@ -46,6 +46,7 @@ class ContentSearchController extends GetxController {
   final scopeTargetController = TextEditingController();
   final matchPatternController = TextEditingController();
   final aiQuestionController = TextEditingController();
+  final Map<ContentSearchScope, String> _scopeTargets = {};
 
   final Rx<ContentSearchScope> scope = ContentSearchScope.all.obs;
   final RxSet<ContentSource> sources = <ContentSource>{...ContentSource.all}.obs;
@@ -166,6 +167,18 @@ class ContentSearchController extends GetxController {
     }
   }
 
+  void selectScope(ContentSearchScope next) {
+    final current = scope.value;
+    if (current == next) return;
+    if (current.needsTarget) {
+      _scopeTargets[current] = scopeTargetController.text;
+    }
+    scope.value = next;
+    if (next.needsTarget) {
+      scopeTargetController.text = _scopeTargets[next] ?? '';
+    }
+  }
+
   void toggleSource(ContentSource source) {
     if (sources.contains(source)) {
       if (sources.length > 1) {
@@ -275,6 +288,7 @@ class ContentSearchController extends GetxController {
     FocusManager.instance.primaryFocus?.unfocus();
     isSearching.value = true;
     progress.value = null;
+    report.value = null;
 
     final scheduler = FetchScheduler(
       maxConcurrency: options.effectiveConcurrency,

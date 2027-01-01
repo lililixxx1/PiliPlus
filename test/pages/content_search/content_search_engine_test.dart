@@ -79,7 +79,10 @@ class _FakeContentBiliApi implements ContentBiliApi {
     required int mediaId,
     required String keyword,
     required int page,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   }) async {
+    seenAccountSelections.add(accountSelection);
     return const ScheduledApiResponse.ok(
       CandidatePageResult(
         items: [ContentSearchCandidate(bvid: 'BV1aa411c7mD', title: '收藏视频')],
@@ -91,7 +94,10 @@ class _FakeContentBiliApi implements ContentBiliApi {
   Future<ScheduledApiResponse<CandidatePageResult>> listWatchLater({
     required String keyword,
     required int page,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   }) async {
+    seenAccountSelections.add(accountSelection);
     return const ScheduledApiResponse.ok(
       CandidatePageResult(
         items: [ContentSearchCandidate(bvid: 'BV1aa411c7mD', title: '稍后再看视频')],
@@ -103,7 +109,10 @@ class _FakeContentBiliApi implements ContentBiliApi {
   Future<ScheduledApiResponse<CandidatePageResult>> listHistory({
     int? maxOid,
     int? viewAt,
+    ContentFetchAccountSelection accountSelection =
+        const ContentFetchAccountSelection.main(),
   }) async {
+    seenAccountSelections.add(accountSelection);
     historyCalls++;
     if (historyCalls == 1) {
       return const ScheduledApiResponse.ok(
@@ -380,5 +389,25 @@ void main() {
     );
     expect(rep.stoppedReason, ContentSearchStopReason.riskControlCircuitBreaker);
     expect(rep.results, isEmpty);
+  });
+
+  test('anonymous mode blocks private toview and history pools', () async {
+    for (final privateScope in const [
+      ContentSearchScope.toview,
+      ContentSearchScope.history,
+    ]) {
+      final rep = await engine.search(
+        ContentSearchOptions(
+          query: '量子纠缠',
+          scope: privateScope,
+          accountSelection: const ContentFetchAccountSelection.anonymous(),
+        ),
+      );
+      expect(rep.candidatesCount, 0);
+      expect(rep.results, isEmpty);
+      expect(rep.errors, isNotEmpty);
+      expect(rep.errors.first.message, contains('匿名模式无法读取'));
+    }
+    expect(fakeApi.historyCalls, 0);
   });
 }

@@ -46,7 +46,7 @@ class ContentSearchFilterBar extends StatelessWidget {
                             ),
                             visualDensity: .compact,
                             selected: controller.scope.value == s,
-                            onSelected: (_) => controller.scope.value = s,
+                            onSelected: (_) => controller.selectScope(s),
                           ),
                         ),
                       )
