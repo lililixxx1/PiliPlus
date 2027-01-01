@@ -23,6 +23,7 @@ import 'package:PiliPlus/models_new/video/video_detail/episode.dart';
 import 'package:PiliPlus/models_new/video/video_detail/staff.dart';
 import 'package:PiliPlus/models_new/video/video_detail/stat.dart';
 import 'package:PiliPlus/models_new/video/video_tag/data.dart';
+import 'package:PiliPlus/pages/content_search/widgets/video_companion_sheet.dart';
 import 'package:PiliPlus/pages/mine/controller.dart';
 import 'package:PiliPlus/pages/search/widgets/search_text.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -113,10 +114,24 @@ class _UgcIntroPanelState extends State<UgcIntroPanel> {
 
     final user = _buildOwnerInfo(isPortrait, videoDetail);
 
-    Widget stat = _buildInfo(videoDetail.stat, videoDetail.pubdate);
-    if (introController.enableAi) {
-      stat = Stack(clipBehavior: .none, children: [stat, _aiBtn]);
-    }
+    Widget stat = Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: .horizontal,
+            child: _buildInfo(videoDetail.stat, videoDetail.pubdate),
+          ),
+        ),
+        if (!isLoading) ...[
+          const SizedBox(width: 6),
+          _companionBtn(videoDetail),
+        ],
+        if (introController.enableAi) ...[
+          const SizedBox(width: 8),
+          _aiBtn,
+        ],
+      ],
+    );
 
     final body = GestureDetector(
       onTap: isLoading
@@ -950,34 +965,79 @@ class _UgcIntroPanelState extends State<UgcIntroPanel> {
     );
   }
 
-  Widget get _aiBtn => Positioned(
-    right: 8,
-    child: Center(
-      child: GestureDetector(
-        behavior: .opaque,
-        onTap: () async {
-          if (introController.aiConclusionResult == null) {
-            await introController.aiConclusion();
-          }
-          if (introController.aiConclusionResult case AiConclusionResult(
-            :final summary,
-            :final outline,
-          )) {
-            if (summary?.isNotEmpty == true || outline?.isNotEmpty == true) {
-              widget.showAiBottomSheet();
+  Widget _companionBtn(VideoDetailData videoDetail) => Material(
+    color: colorScheme.secondaryContainer.withValues(alpha: 0.72),
+    borderRadius: const .all(.circular(12)),
+    child: InkWell(
+      borderRadius: const .all(.circular(12)),
+      onTap: () {
+        feedBack();
+        VideoCompanionSheet.show(
+          context,
+          bvid: introController.bvid,
+          aid: introController.aid,
+          cid: introController.cid.value,
+          title: videoDetail.title,
+          part: introController.partIndex + 1,
+          onSeek: (pos) {
+            final player = videoDetailCtr.plPlayerController;
+            if (player.videoPlayerController != null) {
+              player.seekTo(pos);
             } else {
-              SmartDialog.showToast("当前视频不支持AI视频总结");
+              videoDetailCtr.defaultST = pos;
             }
-          }
-        },
-        child: Image.asset(
-          semanticLabel: 'AI总结',
-          Assets.ai,
-          height: 18,
-          width: 18,
-          cacheHeight: 18.cacheSize(context),
+          },
+        );
+      },
+      child: Padding(
+        padding: const .symmetric(horizontal: 7, vertical: 2),
+        child: Row(
+          mainAxisSize: .min,
+          children: [
+            Icon(
+              Icons.auto_awesome,
+              size: 12,
+              color: colorScheme.onSecondaryContainer,
+            ),
+            const SizedBox(width: 3),
+            Text(
+              '伴读',
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: theme.bold,
+                color: colorScheme.onSecondaryContainer,
+              ),
+            ),
+          ],
         ),
       ),
+    ),
+  );
+
+  Widget get _aiBtn => GestureDetector(
+    behavior: .opaque,
+    onTap: () async {
+      if (introController.aiConclusionResult == null) {
+        await introController.aiConclusion();
+      }
+      if (introController.aiConclusionResult case AiConclusionResult(
+        :final summary,
+        :final outline,
+      )) {
+        if (summary?.isNotEmpty == true || outline?.isNotEmpty == true) {
+          widget.showAiBottomSheet();
+        } else {
+          SmartDialog.showToast("当前视频不支持AI视频总结");
+        }
+      }
+    },
+    child: Image.asset(
+      semanticLabel: 'AI总结',
+      Assets.ai,
+      height: 18,
+      width: 18,
+      cacheHeight: 18.cacheSize(context),
     ),
   );
 

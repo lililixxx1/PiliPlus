@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:PiliPlus/pages/content_search/models/cached_content.dart';
 import 'package:PiliPlus/pages/content_search/models/candidate.dart';
 import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
 import 'package:PiliPlus/pages/content_search/models/search_result.dart';
@@ -80,6 +81,37 @@ void main() {
         ),
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
       );
+      expect(
+        LlmService.normalizeChatEndpoint('https://api.anthropic.com', .anthropic),
+        'https://api.anthropic.com/v1/messages',
+      );
+      expect(
+        LlmService.normalizeChatEndpoint(
+          'https://api.anthropic.com/v1',
+          .anthropic,
+        ),
+        'https://api.anthropic.com/v1/messages',
+      );
+      expect(
+        LlmService.normalizeChatEndpoint(
+          'https://relay.example.com/custom/msg#',
+          .anthropic,
+        ),
+        'https://relay.example.com/custom/msg',
+      );
+      expect(
+        LlmService.resolveModelsUrl(
+          'https://api.anthropic.com/v1/messages',
+          .anthropic,
+        ),
+        'https://api.anthropic.com/v1/models',
+      );
+      for (final preset in kLlmPresets) {
+        expect(
+          () => LlmService.validateBaseUri(preset.baseUrl),
+          returnsNormally,
+        );
+      }
     });
 
     test('rejects public HTTP and API keys in query params', () {
@@ -186,11 +218,207 @@ void main() {
       );
       expect(answer, contains('Gemini 回答'));
       expect(captured?.uri.queryParameters.containsKey('key'), isFalse);
-      expect(
-        captured?.headers['x-goog-api-key'],
-        'AIzaSyFakeKeyForTesting123456',
-      );
+      expect(captured?.headers['x-goog-api-key'], 'AIzaSyFakeKeyForTesting123456');
       expect(captured?.headers.containsKey('cookie'), isFalse);
+    });
+
+    test('Anthropic request sends x-api-key and anthropic-version and parses text blocks', () async {
+      RequestOptions? captured;
+      final dio = Dio()
+        ..httpClientAdapter = _MockAdapter((options) async {
+          captured = options;
+          return ResponseBody.fromString(
+            jsonEncode({
+              'content': [
+                {'type': 'text', 'text': 'Claude 回答 '},
+                {'type': 'text', 'text': '[BV1ab411c7mD 01:15]'},
+              ],
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        });
+      final service = LlmService(dio: dio);
+      final answer = await service.ask(
+        config: const LlmConfig(
+          provider: .anthropic,
+          baseUrl: 'https://api.anthropic.com/v1',
+          apiKey: 'sk-ant-test1234567890',
+          model: 'claude-sonnet-4-5',
+        ),
+        question: '总结核心',
+        results: sampleResults,
+      );
+      expect(answer, 'Claude 回答 [BV1ab411c7mD 01:15]');
+      expect(captured?.uri.toString(), 'https://api.anthropic.com/v1/messages');
+      expect(captured?.headers['x-api-key'], 'sk-ant-test1234567890');
+      expect(captured?.headers['anthropic-version'], '2023-06-01');
+      expect(captured?.headers.containsKey('cookie'), isFalse);
+      final body = captured?.data as Map<String, dynamic>;
+      expect(body['max_tokens'], 2048);
+      expect(body['system'], isA<String>());
+    });
+
+    test('Anthropic listModels parses data[].id', () async {
+      final dio = Dio()
+        ..httpClientAdapter = _MockAdapter((options) async {
+          expect(options.headers['anthropic-version'], '2023-06-01');
+          return ResponseBody.fromString(
+            jsonEncode({
+              'data': [
+                {'id': 'claude-sonnet-4-5'},
+                {'id': 'claude-haiku-4-5'},
+              ],
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        });
+      final service = LlmService(dio: dio);
+      final models = await service.listModels(
+        const LlmConfig(
+          provider: .anthropic,
+          baseUrl: 'https://api.anthropic.com/v1',
+          apiKey: 'sk-ant-test1234567890',
+        ),
+      );
+      expect(models, ['claude-haiku-4-5', 'claude-sonnet-4-5']);
+    });
+
+    test('multi-turn history skips error turns and keeps grounding context in turn 1', () async {
+      final capturedBodies = <Map<String, dynamic>>[];
+      final dio = Dio()
+        ..httpClientAdapter = _MockAdapter((options) async {
+          capturedBodies.add(Map<String, dynamic>.from(options.data as Map));
+          return ResponseBody.fromString(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': '精简回答'},
+                },
+              ],
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': 'Gemini 精简回答'},
+                    ],
+                  },
+                },
+              ],
+              'content': [
+                {'type': 'text', 'text': 'Claude 精简回答'},
+              ],
+            }),
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        });
+      final service = LlmService(dio: dio);
+      const history = [
+        AiChatTurn(role: .user, content: '第一轮问题', createdAtMs: 1),
+        AiChatTurn(role: .assistant, content: '第一轮回答', createdAtMs: 2),
+        AiChatTurn(role: .user, content: '失败问题', createdAtMs: 3),
+        AiChatTurn(
+          role: .assistant,
+          content: '',
+          error: 'HTTP 500',
+          createdAtMs: 4,
+        ),
+      ];
+
+      await service.ask(
+        config: const LlmConfig(provider: .openai, model: 'gpt-4o-mini'),
+        question: '再精简成3条',
+        results: sampleResults,
+        history: history,
+      );
+      final openaiMsgs = capturedBodies[0]['messages'] as List<dynamic>;
+      expect(openaiMsgs.length, 4); // system + user1 + assistant1 + user2
+      expect(openaiMsgs[1]['role'], 'user');
+      expect(openaiMsgs[1]['content'], contains('核心结论在这里'));
+      expect(openaiMsgs[1]['content'], contains('第一轮问题'));
+      expect(openaiMsgs[2]['role'], 'assistant');
+      expect(openaiMsgs[2]['content'], '第一轮回答');
+      expect(openaiMsgs[3]['role'], 'user');
+      expect(openaiMsgs[3]['content'], contains('再精简成3条'));
+
+      await service.ask(
+        config: const LlmConfig(provider: .gemini, model: 'gemini-2.5-flash'),
+        question: '再精简成3条',
+        results: sampleResults,
+        history: history,
+      );
+      final geminiContents = capturedBodies[1]['contents'] as List<dynamic>;
+      expect(geminiContents.length, 3);
+      expect(geminiContents[0]['role'], 'user');
+      expect(geminiContents[1]['role'], 'model');
+      expect(geminiContents[2]['role'], 'user');
+
+      await service.ask(
+        config: const LlmConfig(
+          provider: .anthropic,
+          model: 'claude-sonnet-4-5',
+        ),
+        question: '再精简成3条',
+        results: sampleResults,
+        history: history,
+      );
+      final anthropicMsgs = capturedBodies[2]['messages'] as List<dynamic>;
+      expect(anthropicMsgs.length, 3);
+      expect(anthropicMsgs[0]['role'], 'user');
+      expect(anthropicMsgs[1]['role'], 'assistant');
+      expect(anthropicMsgs[2]['role'], 'user');
+    });
+
+    test('buildSingleVideoPromptContext includes summary, outline, and evenly samples long subtitles', () {
+      const meta = CachedVideoMeta(
+        bvid: 'BV1ab411c7mD',
+        title: '长视频测试',
+        desc: '这是简介内容',
+        upName: '测试UP',
+        duration: 3600,
+        fetchedAtMs: 1,
+      );
+      final longCues = [
+        for (var i = 0; i < 600; i++)
+          SubtitleCue(
+            from: i * 6.0,
+            to: i * 6.0 + 5.0,
+            content: '第 $i 句字幕测试内容用来验证超长字幕均匀采样逻辑。',
+          ),
+      ];
+      final content = CachedVideoContent(
+        bvid: 'BV1ab411c7mD',
+        cid: 123,
+        summary: '视频官方 AI 总结内容',
+        outlines: const [
+          OutlineSection(
+            title: '第一章',
+            parts: [OutlinePart(timestamp: 125, content: '关键转折点')],
+          ),
+        ],
+        subtitleCues: longCues,
+        updatedAtMs: 1,
+      );
+
+      final ctx = LlmService.buildSingleVideoPromptContext(
+        meta: meta,
+        content: content,
+        question: '总结要点',
+        maxChars: 2500,
+      );
+      expect(ctx, contains('视频官方 AI 总结内容'));
+      expect(ctx, contains('[BV1ab411c7mD 02:05] 关键转折点'));
+      expect(ctx, contains('均匀采样'));
+      expect(ctx, contains('第 0 句字幕'));
+      expect(ctx.length, lessThanOrEqualTo(2500 + 250));
     });
   });
 
@@ -211,6 +439,18 @@ void main() {
       expect(loaded.baseUrl, cfg.baseUrl);
       expect(loaded.apiKey, cfg.apiKey);
       expect(loaded.model, cfg.model);
+
+      const claudeCfg = LlmConfig(
+        provider: .anthropic,
+        baseUrl: 'https://api.anthropic.com/v1',
+        apiKey: 'sk-ant-test',
+        model: 'claude-sonnet-4-5',
+      );
+      await claudeCfg.saveToBox(box);
+      final loadedClaude = LlmConfig.loadFromBox(box);
+      expect(loadedClaude.provider, LlmProvider.anthropic);
+      expect(loadedClaude.baseUrl, claudeCfg.baseUrl);
+      expect(loadedClaude.model, claudeCfg.model);
     } finally {
       await box.close();
       await Hive.close();

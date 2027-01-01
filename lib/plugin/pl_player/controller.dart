@@ -1207,7 +1207,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       isBuffering.value,
       isLive,
       position: position ?? _videoPlayerController!.state.position,
-      speed: playbackSpeed,
+      speed: isLive ? 1.0 : playbackSpeed,
       debugLabel: debugLabel,
     );
     _updateIOSPip(position);
@@ -1381,6 +1381,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 设置倍速
   Future<void> setPlaybackSpeed(double speed) async {
+    if (isLive && speed != 1.0) return;
     lastPlaybackSpeed = playbackSpeed;
 
     if (speed == _videoPlayerController?.state.rate) return;

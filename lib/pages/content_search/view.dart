@@ -87,7 +87,7 @@ class _ContentSearchPageState extends State<ContentSearchPage> {
           textInputAction: .search,
           onSubmitted: (_) => _controller.startSearch(),
           decoration: const InputDecoration(
-            hintText: '搜字幕 / AI总结 / 简介',
+            hintText: '搜字幕 / AI总结',
             border: InputBorder.none,
             visualDensity: .standard,
           ),

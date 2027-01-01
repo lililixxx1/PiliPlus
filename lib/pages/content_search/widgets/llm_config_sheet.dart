@@ -1,19 +1,27 @@
 import 'package:PiliPlus/pages/content_search/controller.dart';
 import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
 import 'package:PiliPlus/pages/content_search/models/search_options.dart';
+import 'package:PiliPlus/pages/content_search/services/content_search_cache.dart';
 import 'package:PiliPlus/pages/content_search/services/llm_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 class ContentLlmConfigSheet extends StatefulWidget {
   const ContentLlmConfigSheet({
     super.key,
-    required this.controller,
+    this.controller,
+    this.onConfigSaved,
+    this.onAccountChanged,
   });
 
-  final ContentSearchController controller;
+  final ContentSearchController? controller;
+  final ValueChanged<LlmConfig>? onConfigSaved;
+  final ValueChanged<ContentFetchAccountSelection>? onAccountChanged;
 
   @override
   State<ContentLlmConfigSheet> createState() => _ContentLlmConfigSheetState();
@@ -26,10 +34,38 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
   late final TextEditingController _modelCtrl;
   bool _obscureKey = true;
 
+  // Standalone state used when [widget.controller] is null (e.g. opened from video page).
+  ContentSearchCache? _localCache;
+  LlmService? _localLlmService;
+  ContentFetchAccountSelection _localAccount =
+      const ContentFetchAccountSelection.main();
+  CacheStats _localCacheStats = const CacheStats(
+    metaCount: 0,
+    contentCount: 0,
+    approxBytes: 0,
+  );
+  bool _localFetchingModels = false;
+  List<String> _localModels = const [];
+
   @override
   void initState() {
     super.initState();
-    final cfg = widget.controller.llmConfig.value;
+    final ctrl = widget.controller;
+    final LlmConfig cfg;
+    if (ctrl != null) {
+      cfg = ctrl.llmConfig.value;
+    } else {
+      _localCache = ContentSearchCache();
+      _localLlmService = LlmService();
+      cfg = LlmConfig.loadFromBox(GStorage.setting);
+      final savedAccount =
+          GStorage.setting.get(SettingBoxKey.contentSearchAccountMid)
+              as String?;
+      _localAccount = ContentFetchAccountSelection.fromStorageValue(
+        savedAccount,
+      );
+      _refreshLocalCacheStats();
+    }
     _provider = cfg.provider;
     _baseUrlCtrl = TextEditingController(text: cfg.baseUrl);
     _apiKeyCtrl = TextEditingController(text: cfg.apiKey);
@@ -44,6 +80,15 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
     super.dispose();
   }
 
+  void _refreshLocalCacheStats() {
+    try {
+      final stats = _localCache?.getStats();
+      if (stats != null) {
+        _localCacheStats = stats;
+      }
+    } catch (_) {}
+  }
+
   LlmConfig _buildDraft() => LlmConfig(
     provider: _provider,
     baseUrl: _baseUrlCtrl.text.trim(),
@@ -51,11 +96,246 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
     model: _modelCtrl.text.trim(),
   );
 
+  String _normUrl(String raw) =>
+      raw.trim().toLowerCase().replaceFirst(RegExp(r'/+$'), '');
+
+  bool _isPresetSelected(LlmPreset preset) {
+    return _provider == preset.provider &&
+        _normUrl(_baseUrlCtrl.text) == _normUrl(preset.baseUrl);
+  }
+
+  void _applyPreset(LlmPreset preset) {
+    setState(() {
+      _provider = preset.provider;
+      _baseUrlCtrl.text = preset.baseUrl;
+      _modelCtrl.text = preset.model;
+    });
+  }
+
+  Future<void> _setAccount(ContentFetchAccountSelection selection) async {
+    final ctrl = widget.controller;
+    if (ctrl != null) {
+      await ctrl.setAccountSelection(selection);
+    } else {
+      setState(() => _localAccount = selection);
+      await GStorage.setting.put(
+        SettingBoxKey.contentSearchAccountMid,
+        selection.toStorageValue(),
+      );
+    }
+    widget.onAccountChanged?.call(selection);
+  }
+
+  Future<void> _fetchModels() async {
+    final draft = _buildDraft();
+    final ctrl = widget.controller;
+    if (ctrl != null) {
+      await ctrl.fetchModelsFor(draft);
+      return;
+    }
+    if (_localFetchingModels) return;
+    setState(() => _localFetchingModels = true);
+    try {
+      final list = await _localLlmService!.listModels(draft);
+      if (mounted) {
+        setState(() => _localModels = list);
+      }
+      SmartDialog.showToast(
+        list.isEmpty ? '连接成功，未返回模型列表' : '已获取 ${list.length} 个模型',
+      );
+    } catch (e) {
+      SmartDialog.showToast('获取模型失败: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _localFetchingModels = false);
+      }
+    }
+  }
+
+  Future<void> _saveConfig() async {
+    final draft = _buildDraft();
+    final ctrl = widget.controller;
+    if (ctrl != null) {
+      await ctrl.saveLlmConfig(draft);
+    } else {
+      await draft.saveToBox(GStorage.setting);
+      SmartDialog.showToast('已保存 AI 配置');
+    }
+    widget.onConfigSaved?.call(draft);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _pruneCache() async {
+    final ctrl = widget.controller;
+    if (ctrl != null) {
+      await ctrl.pruneCache();
+      return;
+    }
+    final removed = await _localCache!.pruneExpired();
+    if (mounted) {
+      setState(_refreshLocalCacheStats);
+    }
+    SmartDialog.showToast('已清理 $removed 条过期或损坏缓存');
+  }
+
+  Future<void> _clearCache() async {
+    final ctrl = widget.controller;
+    if (ctrl != null) {
+      await ctrl.clearCache();
+      return;
+    }
+    await _localCache!.clearAll();
+    if (mounted) {
+      setState(_refreshLocalCacheStats);
+    }
+    SmartDialog.showToast('已清空全部内容层缓存');
+  }
+
+  Widget _buildAccountChips() {
+    final ctrl = widget.controller;
+    Widget buildChips(ContentFetchAccountSelection selected) {
+      final accounts = ctrl != null
+          ? ctrl.loggedInAccounts
+          : Accounts.account.values.toList();
+      return Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          ChoiceChip(
+            label: Text(
+              Accounts.main.isLogin
+                  ? '主账号 (${Accounts.main.mid})'
+                  : '主账号',
+              style: const TextStyle(fontSize: 12),
+            ),
+            selected: selected.mode == .main,
+            onSelected: (_) =>
+                _setAccount(const ContentFetchAccountSelection.main()),
+          ),
+          for (final acc in accounts)
+            if (acc.mid != Accounts.main.mid)
+              ChoiceChip(
+                label: Text(
+                  '小号 ${acc.mid}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                selected:
+                    selected.mode == .specific && selected.mid == acc.mid,
+                onSelected: (_) => _setAccount(
+                  ContentFetchAccountSelection.specific(acc.mid),
+                ),
+              ),
+          ChoiceChip(
+            label: const Text(
+              '匿名模式',
+              style: TextStyle(fontSize: 12),
+            ),
+            selected: selected.mode == .anonymous,
+            onSelected: (_) =>
+                _setAccount(const ContentFetchAccountSelection.anonymous()),
+          ),
+        ],
+      );
+    }
+
+    if (ctrl != null) {
+      return Obx(() => buildChips(ctrl.accountSelection.value));
+    }
+    return buildChips(_localAccount);
+  }
+
+  Widget _buildActionRow() {
+    final ctrl = widget.controller;
+    Widget buildFetchButton(bool fetching) => OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        padding: const .symmetric(horizontal: 10),
+      ),
+      icon: fetching
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.cloud_sync_outlined, size: 16),
+      label: const Text(
+        '测试/拉取模型',
+        maxLines: 1,
+        overflow: .ellipsis,
+      ),
+      onPressed: fetching ? null : _fetchModels,
+    );
+
+    return Row(
+      children: [
+        Expanded(
+          child: ctrl != null
+              ? Obx(() => buildFetchButton(ctrl.isFetchingModels.value))
+              : buildFetchButton(_localFetchingModels),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: FilledButton.icon(
+            icon: const Icon(Icons.save_outlined, size: 16),
+            label: const Text('保存配置'),
+            onPressed: _saveConfig,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildModelChips() {
+    Widget buildWrap(List<String> models) {
+      if (models.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const .only(top: 8),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: models
+              .take(12)
+              .map(
+                (m) => ActionChip(
+                  visualDensity: .compact,
+                  label: Text(
+                    m,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  onPressed: () => setState(() => _modelCtrl.text = m),
+                ),
+              )
+              .toList(),
+        ),
+      );
+    }
+
+    final ctrl = widget.controller;
+    if (ctrl != null) {
+      return Obx(() => buildWrap(ctrl.availableModels));
+    }
+    return buildWrap(_localModels);
+  }
+
+  Widget _buildCacheStatsText(ThemeData theme, ColorScheme colorScheme) {
+    Widget buildText(CacheStats stats) {
+      final kb = (stats.approxBytes / 1024).toStringAsFixed(1);
+      return Text(
+        '视频详情: ${stats.metaCount} 条 · 字幕/总结: ${stats.contentCount} 条 · 约 $kb KB',
+        style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.outline),
+      );
+    }
+
+    final ctrl = widget.controller;
+    if (ctrl != null) {
+      return Obx(() => buildText(ctrl.cacheStats.value));
+    }
+    return buildText(_localCacheStats);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final ctrl = widget.controller;
 
     String previewUrl;
     try {
@@ -66,7 +346,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
 
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.78,
+      initialChildSize: 0.82,
       minChildSize: 0.5,
       maxChildSize: 0.94,
       builder: (context, scrollController) {
@@ -102,52 +382,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                 ),
               ),
               const SizedBox(height: 6),
-              Obx(() {
-                final selected = ctrl.accountSelection.value;
-                final accounts = ctrl.loggedInAccounts;
-                return Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    ChoiceChip(
-                      label: Text(
-                        Accounts.main.isLogin
-                            ? '主账号 (${Accounts.main.mid})'
-                            : '主账号',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      selected: selected.mode == .main,
-                      onSelected: (_) => ctrl.setAccountSelection(
-                        const ContentFetchAccountSelection.main(),
-                      ),
-                    ),
-                    for (final acc in accounts)
-                      if (acc.mid != Accounts.main.mid)
-                        ChoiceChip(
-                          label: Text(
-                            '小号 ${acc.mid}',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          selected:
-                              selected.mode == .specific &&
-                              selected.mid == acc.mid,
-                          onSelected: (_) => ctrl.setAccountSelection(
-                            ContentFetchAccountSelection.specific(acc.mid),
-                          ),
-                        ),
-                    ChoiceChip(
-                      label: const Text(
-                        '匿名模式',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      selected: selected.mode == .anonymous,
-                      onSelected: (_) => ctrl.setAccountSelection(
-                        const ContentFetchAccountSelection.anonymous(),
-                      ),
-                    ),
-                  ],
-                );
-              }),
+              _buildAccountChips(),
               const Divider(height: 24),
               Text(
                 'AI 模型配置（保存于设置项）',
@@ -156,12 +391,51 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                 ),
               ),
               const SizedBox(height: 8),
+              Text(
+                '快捷预设（点击仅填充协议/地址/模型，不会清空密钥）',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.outline,
+                  fontSize: 11.5,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: kLlmPresets
+                    .map(
+                      (preset) => ChoiceChip(
+                        visualDensity: .compact,
+                        label: Text(
+                          preset.name,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        selected: _isPresetSelected(preset),
+                        onSelected: (_) => _applyPreset(preset),
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '接口协议',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.outline,
+                  fontSize: 11.5,
+                ),
+              ),
+              const SizedBox(height: 6),
               Wrap(
                 spacing: 8,
+                runSpacing: 6,
                 children: LlmProvider.values
                     .map(
                       (p) => ChoiceChip(
-                        label: Text(p.label),
+                        visualDensity: .compact,
+                        label: Text(
+                          p.label,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                         selected: _provider == p,
                         onSelected: (_) => setState(() => _provider = p),
                       ),
@@ -228,72 +502,8 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                 ),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Obx(
-                      () => OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const .symmetric(horizontal: 10),
-                        ),
-                        icon: ctrl.isFetchingModels.value
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.cloud_sync_outlined, size: 16),
-                        label: const Text(
-                          '测试/拉取模型',
-                          maxLines: 1,
-                          overflow: .ellipsis,
-                        ),
-                        onPressed: ctrl.isFetchingModels.value
-                            ? null
-                            : () => ctrl.fetchModelsFor(_buildDraft()),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.save_outlined, size: 16),
-                      label: const Text('保存配置'),
-                      onPressed: () async {
-                        await ctrl.saveLlmConfig(_buildDraft());
-                        if (context.mounted) Navigator.of(context).pop();
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              Obx(() {
-                final models = ctrl.availableModels;
-                if (models.isEmpty) return const SizedBox.shrink();
-                return Padding(
-                  padding: const .only(top: 8),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: models
-                        .take(12)
-                        .map(
-                          (m) => ActionChip(
-                            visualDensity: .compact,
-                            label: Text(
-                              m,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                            onPressed: () =>
-                                setState(() => _modelCtrl.text = m),
-                          ),
-                        )
-                        .toList(),
-                  ),
-                );
-              }),
+              _buildActionRow(),
+              _buildModelChips(),
               const Divider(height: 24),
               Text(
                 '本地缓存（Meta 7 天 / 正文 30 天 / 负缓存 24 小时）',
@@ -302,16 +512,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                 ),
               ),
               const SizedBox(height: 6),
-              Obx(() {
-                final stats = ctrl.cacheStats.value;
-                final kb = (stats.approxBytes / 1024).toStringAsFixed(1);
-                return Text(
-                  '视频详情: ${stats.metaCount} 条 · 字幕/总结: ${stats.contentCount} 条 · 约 $kb KB',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.outline,
-                  ),
-                );
-              }),
+              _buildCacheStatsText(theme, colorScheme),
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -319,7 +520,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.cleaning_services_outlined, size: 16),
                       label: const Text('清理过期缓存'),
-                      onPressed: ctrl.pruneCache,
+                      onPressed: _pruneCache,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -327,7 +528,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.delete_outline, size: 16),
                       label: const Text('清空全部缓存'),
-                      onPressed: ctrl.clearCache,
+                      onPressed: _clearCache,
                     ),
                   ),
                 ],

@@ -1,3 +1,4 @@
+import 'package:PiliPlus/pages/content_search/models/cached_content.dart';
 import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
 import 'package:PiliPlus/pages/content_search/models/search_result.dart';
 import 'package:PiliPlus/pages/content_search/services/citation_parser.dart';
@@ -154,6 +155,16 @@ class LlmService {
         } else {
           normalizedPath = '$path/v1beta';
         }
+      case .anthropic:
+        if (lowerPath.endsWith('/messages')) {
+          normalizedPath = path;
+        } else if (path.isEmpty) {
+          normalizedPath = '/v1/messages';
+        } else if (_genericVersionPathRegex.hasMatch(path)) {
+          normalizedPath = '$path/messages';
+        } else {
+          normalizedPath = '$path/v1/messages';
+        }
     }
     return uri.replace(path: normalizedPath).toString();
   }
@@ -214,6 +225,19 @@ class LlmService {
         } else {
           modelsPath = '$path/v1beta/models';
         }
+      case .anthropic:
+        if (lowerPath.endsWith('/messages')) {
+          modelsPath =
+              '${path.substring(0, path.length - '/messages'.length)}/models';
+        } else if (lowerPath.endsWith('/models')) {
+          modelsPath = path;
+        } else if (path.isEmpty) {
+          modelsPath = '/v1/models';
+        } else if (_genericVersionPathRegex.hasMatch(path)) {
+          modelsPath = '$path/models';
+        } else {
+          modelsPath = '$path/v1/models';
+        }
     }
     return uri.replace(path: modelsPath).toString();
   }
@@ -223,13 +247,20 @@ class LlmService {
       'content-type': 'application/json',
     };
     final key = config.apiKey.trim();
-    if (key.isNotEmpty) {
-      switch (config.provider) {
-        case .openai:
+    switch (config.provider) {
+      case .openai:
+        if (key.isNotEmpty) {
           headers['authorization'] = 'Bearer $key';
-        case .gemini:
+        }
+      case .gemini:
+        if (key.isNotEmpty) {
           headers['x-goog-api-key'] = key;
-      }
+        }
+      case .anthropic:
+        headers['anthropic-version'] = '2023-06-01';
+        if (key.isNotEmpty) {
+          headers['x-api-key'] = key;
+        }
     }
     return headers;
   }
@@ -289,6 +320,156 @@ class LlmService {
     return buf.toString();
   }
 
+  static String buildSingleVideoPromptContext({
+    required CachedVideoMeta meta,
+    CachedVideoContent? content,
+    required String question,
+    int maxChars = 14000,
+  }) {
+    final buf = StringBuffer()
+      ..writeln('以下是当前 B 站视频的内容信息：')
+      ..writeln('### 视频: ${redactSecrets(meta.title)} [${meta.bvid}]');
+    if (meta.upName.isNotEmpty) {
+      buf.writeln('UP 主: ${redactSecrets(meta.upName)}');
+    }
+    if (meta.duration > 0) {
+      buf.writeln(
+        '时长: ${CitationParser.formatTimestamp(meta.duration)} (${meta.duration}s)',
+      );
+    }
+    final desc = redactSecrets(meta.desc.trim());
+    if (desc.isNotEmpty) {
+      final truncatedDesc = desc.length > 500
+          ? '${desc.substring(0, 500)}…'
+          : desc;
+      buf.writeln('简介: $truncatedDesc');
+    }
+
+    final summary = redactSecrets(content?.summary?.trim() ?? '');
+    if (summary.isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('#### 官方 AI 总结')
+        ..writeln(summary);
+    }
+
+    final outlines = content?.outlines ?? const <OutlineSection>[];
+    if (outlines.isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('#### 章节大纲');
+      for (final sec in outlines) {
+        if (buf.length >= maxChars - 600) break;
+        if (sec.title.trim().isNotEmpty) {
+          buf.writeln('- **${redactSecrets(sec.title.trim())}**');
+        }
+        for (final part in sec.parts) {
+          final ts = CitationParser.formatTimestamp(part.timestamp);
+          final line =
+              '  - [${meta.bvid} $ts] ${redactSecrets(part.content.trim())}\n';
+          if (buf.length + line.length > maxChars - 400) break;
+          buf.write(line);
+        }
+      }
+    }
+
+    final cues = content?.subtitleCues ?? const <SubtitleCue>[];
+    if (cues.isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('#### 字幕内容');
+      final footerReserve = question.trim().isNotEmpty ? 220 : 120;
+      final remainingBudget = maxChars - buf.length - footerReserve;
+      if (remainingBudget > 120) {
+        final rawLines = <String>[
+          for (final cue in cues)
+            if (cue.content.trim().isNotEmpty)
+              '- [${meta.bvid} ${CitationParser.formatTimestamp(cue.from.round())}] ${redactSecrets(cue.content.trim())}',
+        ];
+        final rawTotalLen = rawLines.fold<int>(
+          0,
+          (sum, l) => sum + l.length + 1,
+        );
+        if (rawTotalLen <= remainingBudget) {
+          for (final line in rawLines) {
+            buf.writeln(line);
+          }
+        } else {
+          // Group adjacent cues into ~20-second snippets, then sample evenly.
+          final buckets = <String>[];
+          double? bucketStart;
+          final textBuf = StringBuffer();
+          void flush() {
+            if (bucketStart == null || textBuf.isEmpty) return;
+            final ts = CitationParser.formatTimestamp(bucketStart!.round());
+            buckets.add('- [${meta.bvid} $ts] ${textBuf.toString().trim()}');
+            bucketStart = null;
+            textBuf.clear();
+          }
+
+          for (final cue in cues) {
+            final text = redactSecrets(cue.content.trim());
+            if (text.isEmpty) continue;
+            if (bucketStart == null) {
+              bucketStart = cue.from;
+            } else if (cue.from - bucketStart! >= 20) {
+              flush();
+              bucketStart = cue.from;
+            }
+            if (textBuf.isNotEmpty) textBuf.write(' ');
+            textBuf.write(text);
+          }
+          flush();
+
+          if (buckets.isNotEmpty) {
+            final bucketsTotalLen = buckets.fold<int>(
+              0,
+              (sum, l) => sum + l.length + 1,
+            );
+            if (bucketsTotalLen <= remainingBudget) {
+              for (final b in buckets) {
+                buf.writeln(b);
+              }
+            } else {
+              final avgLen = bucketsTotalLen / buckets.length;
+              final estCount = (remainingBudget / avgLen)
+                  .floor()
+                  .clamp(1, buckets.length);
+              final selected = <String>[];
+              if (estCount == 1) {
+                selected.add(buckets.first);
+              } else {
+                final usedIdx = <int>{};
+                for (var i = 0; i < estCount; i++) {
+                  final idx =
+                      ((i * (buckets.length - 1)) / (estCount - 1)).round();
+                  if (usedIdx.add(idx)) {
+                    selected.add(buckets[idx]);
+                  }
+                }
+              }
+              buf.writeln('（字幕较长，已按时间轴均匀采样 ${selected.length}/${buckets.length} 段）');
+              for (final line in selected) {
+                if (buf.length + line.length + 1 > maxChars - footerReserve) {
+                  break;
+                }
+                buf.writeln(line);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (question.trim().isNotEmpty) {
+      buf
+        ..writeln()
+        ..writeln('用户问题: ${redactSecrets(question.trim())}')
+        ..writeln('请严格基于以上视频内容回答；关键观点尽量附带可点击引用 `[${meta.bvid} mm:ss]`，不要编造未出现的 BV 号或超出视频时长的时间戳。');
+    }
+    return buf.toString();
+  }
+
   Future<List<String>> listModels(LlmConfig config) async {
     final url = resolveModelsUrl(config.effectiveBaseUrl, config.provider);
     final res = await _dio.get<dynamic>(
@@ -301,7 +482,8 @@ class LlmService {
     final data = res.data;
     final models = <String>[];
     if (data is Map) {
-      if (config.provider == .openai && data['data'] is List) {
+      if ((config.provider == .openai || config.provider == .anthropic) &&
+          data['data'] is List) {
         for (final item in data['data'] as List) {
           if (item is Map && item['id'] is String) {
             models.add(item['id'] as String);
@@ -321,30 +503,87 @@ class LlmService {
     return models;
   }
 
+  static List<({String role, String text})> _extractHistoryPairs(
+    List<AiChatTurn> history, {
+    int maxPairs = 4,
+  }) {
+    final pairs = <List<({String role, String text})>>[];
+    String? pendingUser;
+    for (final turn in history) {
+      if (turn.isError) {
+        pendingUser = null;
+        continue;
+      }
+      final text = turn.content.trim();
+      if (text.isEmpty) {
+        if (turn.isUser) pendingUser = null;
+        continue;
+      }
+      if (turn.isUser) {
+        pendingUser = redactSecrets(text);
+      } else if (pendingUser != null) {
+        pairs.add([
+          (role: 'user', text: pendingUser),
+          (role: 'assistant', text: redactSecrets(text)),
+        ]);
+        pendingUser = null;
+      }
+    }
+    final trimmedPairs = pairs.length > maxPairs
+        ? pairs.sublist(pairs.length - maxPairs)
+        : pairs;
+    return [for (final p in trimmedPairs) ...p];
+  }
+
   Future<String> ask({
     required LlmConfig config,
     required String question,
-    required List<VideoSearchResult> results,
+    List<VideoSearchResult> results = const [],
+    List<AiChatTurn> history = const [],
+    String? contextOverride,
     CancelToken? cancelToken,
   }) async {
-    if (question.trim().isEmpty) {
+    final cleanQuestion = question.trim();
+    if (cleanQuestion.isEmpty) {
       throw const LlmException('请输入要提问的内容');
     }
-    if (results.isEmpty) {
+    final hasContextOverride = contextOverride?.trim().isNotEmpty ?? false;
+    if (!hasContextOverride && results.isEmpty) {
       throw const LlmException('当前没有可送入模型分析的检索结果');
     }
 
     final url = resolveGenerateUrl(config);
-    final prompt = buildPromptContext(question: question, results: results);
+    final priorTurns = _extractHistoryPairs(history);
     const systemPrompt =
         '你是 B 站视频内容检索助手。请使用简洁、结构化的中文回答问题，并在关键观点后附上 `[BV号 mm:ss]` 引用。';
+
+    final turns = <({String role, String text})>[];
+    if (priorTurns.isEmpty) {
+      final prompt = hasContextOverride
+          ? '${contextOverride!.trim()}\n\n用户问题: ${redactSecrets(cleanQuestion)}\n请严格基于以上视频内容回答；关键观点尽量附带可点击引用 `[BV号 mm:ss]`，不要编造未出现的 BV 号或超出视频时长的时间戳。'
+          : buildPromptContext(question: cleanQuestion, results: results);
+      turns.add((role: 'user', text: prompt));
+    } else {
+      final firstUserText = priorTurns.first.text;
+      final groundingPrompt = hasContextOverride
+          ? '${contextOverride!.trim()}\n\n用户问题: $firstUserText\n请严格基于以上视频内容回答；关键观点尽量附带可点击引用 `[BV号 mm:ss]`，不要编造未出现的 BV 号或超出视频时长的时间戳。'
+          : buildPromptContext(question: firstUserText, results: results);
+      turns
+        ..add((role: 'user', text: groundingPrompt))
+        ..addAll(priorTurns.skip(1))
+        ..add((
+          role: 'user',
+          text:
+              '用户追问: ${redactSecrets(cleanQuestion)}\n请继续严格基于上述视频片段回答，并在关键观点后保留可点击引用 `[BV号 mm:ss]`。',
+        ));
+    }
 
     final Map<String, dynamic> body = switch (config.provider) {
       .openai => {
         'model': config.effectiveModel,
         'messages': [
           {'role': 'system', 'content': systemPrompt},
-          {'role': 'user', 'content': prompt},
+          for (final t in turns) {'role': t.role, 'content': t.text},
         ],
         'temperature': 0.3,
       },
@@ -355,16 +594,26 @@ class LlmService {
           ],
         },
         'contents': [
-          {
-            'role': 'user',
-            'parts': [
-              {'text': prompt},
-            ],
-          },
+          for (final t in turns)
+            {
+              'role': t.role == 'assistant' ? 'model' : 'user',
+              'parts': [
+                {'text': t.text},
+              ],
+            },
         ],
         'generationConfig': {
           'temperature': 0.3,
         },
+      },
+      .anthropic => {
+        'model': config.effectiveModel,
+        'max_tokens': 2048,
+        'system': systemPrompt,
+        'messages': [
+          for (final t in turns) {'role': t.role, 'content': t.text},
+        ],
+        'temperature': 0.3,
       },
     };
 
@@ -427,6 +676,18 @@ class LlmService {
               return buf.toString();
             }
           }
+        }
+        return null;
+      case .anthropic:
+        final content = data['content'];
+        if (content is List) {
+          final buf = StringBuffer();
+          for (final part in content) {
+            if (part is Map && part['text'] is String) {
+              buf.write(part['text'] as String);
+            }
+          }
+          return buf.toString();
         }
         return null;
     }

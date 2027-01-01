@@ -78,6 +78,7 @@ class ContentSearchController extends GetxController {
   final RxBool aiLoading = false.obs;
   final RxString aiAnswer = ''.obs;
   final RxString aiError = ''.obs;
+  final RxList<AiChatTurn> aiMessages = <AiChatTurn>[].obs;
   final RxList<String> availableModels = <String>[].obs;
   final RxBool isFetchingModels = false.obs;
 
@@ -286,6 +287,7 @@ class ContentSearchController extends GetxController {
     }
 
     FocusManager.instance.primaryFocus?.unfocus();
+    clearAiChat();
     isSearching.value = true;
     progress.value = null;
     report.value = null;
@@ -328,6 +330,15 @@ class ContentSearchController extends GetxController {
     );
   }
 
+  void clearAiChat() {
+    _aiCancelToken?.cancel();
+    _aiCancelToken = null;
+    aiLoading.value = false;
+    aiAnswer.value = '';
+    aiError.value = '';
+    aiMessages.clear();
+  }
+
   Future<void> askAi({String? question}) async {
     final currentReport = report.value;
     if (currentReport == null || currentReport.results.isEmpty) {
@@ -339,25 +350,49 @@ class ContentSearchController extends GetxController {
       SmartDialog.showToast('请输入想让 AI 综合回答的问题');
       return;
     }
-    aiQuestionController.text = q;
+    final priorHistory = aiMessages.toList();
+    aiQuestionController.clear();
     _aiCancelToken?.cancel();
     final cancelToken = CancelToken();
     _aiCancelToken = cancelToken;
 
+    aiMessages.add(
+      AiChatTurn(
+        role: .user,
+        content: q,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
     aiLoading.value = true;
     aiError.value = '';
-    aiAnswer.value = '';
 
     try {
       final answer = await llmService.ask(
         config: llmConfig.value,
         question: q,
         results: currentReport.results,
+        history: priorHistory,
         cancelToken: cancelToken,
       );
       aiAnswer.value = answer;
+      aiMessages.add(
+        AiChatTurn(
+          role: .assistant,
+          content: answer,
+          createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
     } catch (e) {
-      aiError.value = e.toString();
+      final errText = e.toString();
+      aiError.value = errText;
+      aiMessages.add(
+        AiChatTurn(
+          role: .assistant,
+          content: '',
+          error: errText,
+          createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
     } finally {
       if (_aiCancelToken == cancelToken) {
         _aiCancelToken = null;
