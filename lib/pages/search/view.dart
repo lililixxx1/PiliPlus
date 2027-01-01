@@ -109,6 +109,17 @@ class _SearchPageState extends State<SearchPage> {
         onPressed: _searchController.onClear,
       ),
       IconButton(
+        tooltip: '内容层搜索',
+        icon: const Icon(Icons.manage_search_rounded, size: 22),
+        onPressed: () {
+          final keyword = _searchController.controller.text.trim();
+          Get.toNamed(
+            '/contentSearch',
+            parameters: keyword.isNotEmpty ? {'keyword': keyword} : null,
+          );
+        },
+      ),
+      IconButton(
         tooltip: '搜索',
         onPressed: _searchController.submit,
         icon: const Icon(Icons.search, size: 22),
