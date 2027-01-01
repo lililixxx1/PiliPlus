@@ -410,4 +410,106 @@ void main() {
     }
     expect(fakeApi.historyCalls, 0);
   });
+
+  test('cacheOnly enforces scope filtering and rejects unsupported or empty targets', () async {
+    final nowMs = DateTime(2026, 12, 1).millisecondsSinceEpoch;
+    await cache.putMeta(
+      CachedVideoMeta(
+        bvid: 'BV1upA11c7mD',
+        title: 'UP A 视频',
+        upMid: 1001,
+        desc: '公共关键词',
+        fetchedAtMs: nowMs,
+      ),
+    );
+    await cache.putMeta(
+      CachedVideoMeta(
+        bvid: 'BV1upB11c7mD',
+        title: 'UP B 视频',
+        upMid: 2002,
+        desc: '公共关键词',
+        fetchedAtMs: nowMs,
+      ),
+    );
+
+    final upRep = await engine.search(
+      const ContentSearchOptions(
+        query: '公共关键词',
+        scope: .up,
+        scopeTarget: '1001',
+        cacheOnly: true,
+      ),
+    );
+    expect(upRep.results.map((e) => e.bvid).toList(), ['BV1upA11c7mD']);
+
+    final badBvRep = await engine.search(
+      const ContentSearchOptions(
+        query: '公共关键词',
+        scope: .bvids,
+        scopeTarget: 'invalid',
+        cacheOnly: true,
+      ),
+    );
+    expect(badBvRep.results, isEmpty);
+    expect(badBvRep.errors, isNotEmpty);
+
+    final histRep = await engine.search(
+      const ContentSearchOptions(
+        query: '公共关键词',
+        scope: .history,
+        cacheOnly: true,
+      ),
+    );
+    expect(histRep.results, isEmpty);
+    expect(histRep.errors.first.message, contains('仅缓存模式暂不支持'));
+  });
+
+  test('summaryFallbackOnly skips cached summary when fresh subtitle exists', () async {
+    final nowMs = DateTime(2026, 12, 1).millisecondsSinceEpoch;
+    await cache.putMeta(
+      CachedVideoMeta(
+        bvid: 'BV1fb111c7mD',
+        title: '测试回退',
+        pages: const [VideoPageMeta(page: 1, cid: 555)],
+        fetchedAtMs: nowMs,
+      ),
+    );
+    await cache.mergeContent(
+      bvid: 'BV1fb111c7mD',
+      cid: 555,
+      part: 1,
+      updater: (cur) => cur.copyWith(
+        subtitleCues: const [
+          SubtitleCue(from: 1, to: 3, content: '字幕里没有那个词'),
+        ],
+        subtitleLan: 'zh-CN',
+        subtitleVia: 'track',
+        subtitleFetchedAtMs: nowMs,
+        summary: '只有总结里才有的独特词',
+        summaryFetchedAtMs: nowMs,
+      ),
+    );
+
+    final skipped = await engine.search(
+      const ContentSearchOptions(
+        query: '独特词',
+        scope: .bvids,
+        scopeTarget: 'BV1fb111c7mD',
+        cacheOnly: true,
+        summaryFallbackOnly: true,
+      ),
+    );
+    expect(skipped.results, isEmpty);
+
+    final matched = await engine.search(
+      const ContentSearchOptions(
+        query: '独特词',
+        scope: .bvids,
+        scopeTarget: 'BV1fb111c7mD',
+        cacheOnly: true,
+        summaryFallbackOnly: false,
+      ),
+    );
+    expect(matched.results.length, 1);
+  });
 }

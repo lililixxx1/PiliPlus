@@ -188,6 +188,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Timer? _retryTimer;
   bool _isRefreshingUrl = false;
   bool _userPaused = false;
+  bool get isUserPaused => _userPaused;
   Future<void> Function()? _onRefreshUrl;
 
   static const Duration _bgAudioOnlyDelay = Duration(seconds: 5);

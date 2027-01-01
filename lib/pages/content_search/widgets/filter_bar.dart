@@ -12,6 +12,12 @@ class ContentSearchFilterBar extends StatelessWidget {
 
   final ContentSearchController controller;
 
+  static const Set<ContentSearchScope> _cacheSupportedScopes = {
+    .all,
+    .up,
+    .bvids,
+  };
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -27,8 +33,10 @@ class ContentSearchFilterBar extends StatelessWidget {
       ),
       child: Padding(
         padding: const .fromLTRB(12, 8, 12, 8),
-        child: Obx(
-          () => Column(
+        child: Obx(() {
+          final isCacheOnly = controller.cacheOnly.value;
+          final currentScope = controller.scope.value;
+          return Column(
             crossAxisAlignment: .start,
             children: [
               // Candidate pool scope chips.
@@ -36,25 +44,32 @@ class ContentSearchFilterBar extends StatelessWidget {
                 scrollDirection: .horizontal,
                 child: Row(
                   children: ContentSearchScope.values
-                      .map(
-                        (s) => Padding(
+                      .map((s) {
+                        final supported =
+                            !isCacheOnly || _cacheSupportedScopes.contains(s);
+                        final label = isCacheOnly && s == .all
+                            ? '全部本机缓存'
+                            : s.label;
+                        return Padding(
                           padding: const .only(right: 6),
                           child: ChoiceChip(
                             label: Text(
-                              s.label,
+                              label,
                               style: const TextStyle(fontSize: 12),
                             ),
                             visualDensity: .compact,
-                            selected: controller.scope.value == s,
-                            onSelected: (_) => controller.selectScope(s),
+                            selected: currentScope == s,
+                            onSelected: supported
+                                ? (_) => controller.selectScope(s)
+                                : null,
                           ),
-                        ),
-                      )
+                        );
+                      })
                       .toList(),
                 ),
               ),
-              if (controller.scope.value.needsTarget &&
-                  !controller.cacheOnly.value) ...[
+              if (currentScope.needsTarget &&
+                  (!isCacheOnly || _cacheSupportedScopes.contains(currentScope))) ...[
                 const SizedBox(height: 8),
                 _buildScopeTargetField(context),
               ],
@@ -71,8 +86,16 @@ class ContentSearchFilterBar extends StatelessWidget {
                       ),
                       avatar: const Icon(Icons.offline_bolt_outlined, size: 15),
                       visualDensity: .compact,
-                      selected: controller.cacheOnly.value,
-                      onSelected: (v) => controller.cacheOnly.value = v,
+                      selected: isCacheOnly,
+                      onSelected: (v) {
+                        controller.cacheOnly.value = v;
+                        if (v &&
+                            !_cacheSupportedScopes.contains(
+                              controller.scope.value,
+                            )) {
+                          controller.selectScope(.all);
+                        }
+                      },
                     ),
                     const SizedBox(width: 6),
                     FilterChip(
@@ -120,8 +143,8 @@ class ContentSearchFilterBar extends StatelessWidget {
                 _buildAdvancedPanel(context),
               ],
             ],
-          ),
-        ),
+          );
+        }),
       ),
     );
   }

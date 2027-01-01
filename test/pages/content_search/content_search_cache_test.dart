@@ -137,4 +137,43 @@ void main() {
     expect(bundles.first.meta.bvid, 'BV1orph11c7mD');
     expect(bundles.first.contents.first.summary, '独立缓存的总结');
   });
+
+  test('refreshing summary does not extend expired subtitle TTL', () async {
+    final t0 = fakeNow.millisecondsSinceEpoch;
+    await cache.mergeContent(
+      bvid: 'BV1ttl411c7mD',
+      cid: 4001,
+      part: 1,
+      updater: (cur) => cur.copyWith(
+        subtitleCues: const [SubtitleCue(from: 1, to: 2, content: '旧字幕独有词')],
+        subtitleLan: 'zh-CN',
+        subtitleVia: 'track',
+        subtitleFetchedAtMs: t0,
+      ),
+    );
+    // Day 20: add summary -> updates updatedAtMs.
+    fakeNow = fakeNow.add(const Duration(days: 20));
+    await cache.mergeContent(
+      bvid: 'BV1ttl411c7mD',
+      cid: 4001,
+      part: 1,
+      updater: (cur) => cur.copyWith(
+        summary: '较新的总结',
+        summaryFetchedAtMs: fakeNow.millisecondsSinceEpoch,
+      ),
+    );
+    // Day 31: subtitle is expired (>30d), summary is only 11d old.
+    fakeNow = fakeNow.add(const Duration(days: 11));
+    final content = cache.getContent('BV1ttl411c7mD', 4001);
+    expect(content, isNotNull);
+    expect(content!.subtitleCues, isNull);
+    expect(content.summary, '较新的总结');
+
+    final bundles = cache.loadAllValidCachedVideos();
+    expect(bundles.single.contents.single.subtitleCues, isNull);
+    expect(bundles.single.contents.single.summary, '较新的总结');
+
+    final rewritten = await cache.pruneExpired();
+    expect(rewritten, 1);
+  });
 }

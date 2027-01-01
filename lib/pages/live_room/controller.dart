@@ -125,6 +125,7 @@ class LiveRoomController extends GetxController
     if (videoUrl == null) {
       return null;
     }
+    final expectedRoomId = roomId;
     return plPlayerController.setDataSource(
       NetworkSource(videoSource: videoUrl!, audioSource: null),
       isLive: true,
@@ -132,9 +133,18 @@ class LiveRoomController extends GetxController
       isVertical: isVertical.value,
       autoFullScreenFlag: autoFullScreenFlag,
       onRefreshUrl: () async {
-        if (isClosed) return;
+        if (isClosed ||
+            plPlayerController.isUserPaused ||
+            !plPlayerController.isLive ||
+            roomId != expectedRoomId) {
+          return;
+        }
         final ok = await queryLiveUrl(silent: true);
-        if (!ok && !isClosed) {
+        if (!ok &&
+            !isClosed &&
+            !plPlayerController.isUserPaused &&
+            plPlayerController.isLive &&
+            roomId == expectedRoomId) {
           await plPlayerController.refreshPlayer();
         }
       },
@@ -142,16 +152,24 @@ class LiveRoomController extends GetxController
   }
 
   bool _isTogglingAudio = false;
+  int _playUrlSeq = 0;
 
   Future<void> toggleOnlyPlayAudio() async {
     if (_isTogglingAudio) return;
     _isTogglingAudio = true;
     final previous = plPlayerController.onlyPlayAudio.value;
+    final prevRoomId = roomId;
     plPlayerController.onlyPlayAudio.value = !previous;
     try {
       final ok = await queryLiveUrl();
-      if (!ok && !isClosed) {
+      if (!ok) {
+        throw StateError('switch_failed');
+      }
+    } catch (_) {
+      if (!isClosed && roomId == prevRoomId) {
         plPlayerController.onlyPlayAudio.value = previous;
+        await queryLiveUrl(silent: true);
+        SmartDialog.showToast('切换仅音频失败，已恢复原模式');
       }
     } finally {
       _isTogglingAudio = false;
@@ -162,23 +180,39 @@ class LiveRoomController extends GetxController
     bool autoFullScreenFlag = false,
     bool silent = false,
   }) async {
+    final seq = ++_playUrlSeq;
+    final reqRoomId = roomId;
     currentQn.value ??= .fromCode(
       await ConnectivityUtils.isWiFi
           ? Pref.liveQuality
           : Pref.liveQualityCellular,
     );
+    if (isClosed || seq != _playUrlSeq || roomId != reqRoomId) {
+      return false;
+    }
+    if (silent &&
+        (plPlayerController.isUserPaused || !plPlayerController.isLive)) {
+      return false;
+    }
     final res = await LiveHttp.liveRoomInfo(
       roomId: roomId,
       qn: currentQn.value!.code,
       onlyAudio: plPlayerController.onlyPlayAudio.value,
     );
+    if (isClosed || seq != _playUrlSeq || roomId != reqRoomId) {
+      return false;
+    }
+    if (silent &&
+        (plPlayerController.isUserPaused || !plPlayerController.isLive)) {
+      return false;
+    }
     if (res case Success(:final response)) {
       if (response.liveStatus != 1) {
         if (!silent) _showDialog('当前直播间未开播');
         return false;
       }
       final playurl = response.playurlInfo?.playurl;
-      if (playurl == null) {
+      if (playurl == null || playurl.stream.isEmpty) {
         if (!silent) _showDialog('无法获取播放地址');
         return false;
       }
@@ -198,15 +232,23 @@ class LiveRoomController extends GetxController
       isVertical.value = response.isPortrait ?? false;
       stream = playurl.stream;
       _initStreamIndex();
-      await Future.wait([
-        ?initLiveUrl(
-          streamIndex: streamIndex,
-          formatIndex: formatIndex,
-          codecIndex: codecIndex,
-          liveUrlIndex: liveUrlIndex,
-        ),
-        if (!isLoaded.value && isMainLogin) _fetchBlockRules(),
-      ]);
+      final initFuture = initLiveUrl(
+        streamIndex: streamIndex,
+        formatIndex: formatIndex,
+        codecIndex: codecIndex,
+        liveUrlIndex: liveUrlIndex,
+      );
+      final blockFuture = (!isLoaded.value && isMainLogin)
+          ? _fetchBlockRules()
+          : null;
+      final ok = await initFuture;
+      if (blockFuture != null) {
+        await blockFuture;
+      }
+      if (!ok) {
+        if (!silent) _showDialog('无法加载当前播放流');
+        return false;
+      }
       isLoaded.value = true;
       return true;
     } else {
@@ -248,28 +290,33 @@ class LiveRoomController extends GetxController
     }
   }
 
-  Future<void>? initLiveUrl({
+  Future<bool> initLiveUrl({
     int streamIndex = 0,
     int formatIndex = 0,
     int codecIndex = 0,
     int liveUrlIndex = 0,
-  }) {
+  }) async {
+    if (stream.isEmpty) return false;
+    final s = stream.getOrFirst(streamIndex);
+    if (s.format.isEmpty) return false;
+    final f = s.format.getOrFirst(formatIndex);
+    if (f.codec.isEmpty) return false;
+    final CodecItem item = f.codec.getOrFirst(codecIndex);
+    if (item.urlInfo.isEmpty) return false;
+
     this.streamIndex = streamIndex;
     this.formatIndex = formatIndex;
     this.codecIndex = codecIndex;
     this.liveUrlIndex = liveUrlIndex;
 
-    final CodecItem item = stream
-        .getOrFirst(streamIndex)
-        .format
-        .getOrFirst(formatIndex)
-        .codec
-        .getOrFirst(codecIndex);
     acceptQnList = item.acceptQn;
     // 以服务端返回的码率为准
     currentQn.value = item.currentQn;
     videoUrl = VideoUtils.getLiveCdnUrl(item, index: liveUrlIndex);
-    return playerInit()?.whenComplete(_startSizeSub);
+    final initFuture = playerInit();
+    if (initFuture == null) return false;
+    await initFuture.whenComplete(_startSizeSub);
+    return !isClosed && plPlayerController.dataStatus.value != .error;
   }
 
   Future<void> queryLiveInfoH5() async {
@@ -315,6 +362,7 @@ class LiveRoomController extends GetxController
 
   @override
   void onClose() {
+    _playUrlSeq++;
     stopService();
     super.onClose();
   }

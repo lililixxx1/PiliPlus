@@ -268,11 +268,13 @@ abstract final class MarkdownParser {
     List<MdInline> out,
     String text,
     Map<String, int> videoDurationsSec,
+    Map<String, Map<int, int>> videoPartDurationsSec,
   ) {
     if (text.isEmpty) return;
     final segments = CitationParser.parse(
       text,
       videoDurationsSec: videoDurationsSec,
+      videoPartDurationsSec: videoPartDurationsSec,
     );
     for (final seg in segments) {
       switch (seg) {
@@ -289,6 +291,7 @@ abstract final class MarkdownParser {
   static List<MdInline> parseInlines(
     String text, {
     Map<String, int> videoDurationsSec = const {},
+    Map<String, Map<int, int>> videoPartDurationsSec = const {},
   }) {
     if (text.isEmpty) return const [];
     final out = <MdInline>[];
@@ -300,6 +303,7 @@ abstract final class MarkdownParser {
           out,
           text.substring(cursor, match.start),
           videoDurationsSec,
+          videoPartDurationsSec,
         );
       }
 
@@ -319,13 +323,21 @@ abstract final class MarkdownParser {
         final inner = boldStar ?? boldUnder!;
         out.add(
           MdBoldInline(
-            parseInlines(inner, videoDurationsSec: videoDurationsSec),
+            parseInlines(
+              inner,
+              videoDurationsSec: videoDurationsSec,
+              videoPartDurationsSec: videoPartDurationsSec,
+            ),
           ),
         );
       } else if (italicStar != null) {
         out.add(
           MdItalicInline(
-            parseInlines(italicStar, videoDurationsSec: videoDurationsSec),
+            parseInlines(
+              italicStar,
+              videoDurationsSec: videoDurationsSec,
+              videoPartDurationsSec: videoPartDurationsSec,
+            ),
           ),
         );
       } else if (bareUrl != null) {
@@ -336,7 +348,12 @@ abstract final class MarkdownParser {
     }
 
     if (cursor < text.length) {
-      _appendWithCitations(out, text.substring(cursor), videoDurationsSec);
+      _appendWithCitations(
+        out,
+        text.substring(cursor),
+        videoDurationsSec,
+        videoPartDurationsSec,
+      );
     }
     return out;
   }
@@ -347,12 +364,14 @@ class MarkdownCitationView extends StatelessWidget {
     super.key,
     required this.markdown,
     this.videoDurationsSec = const {},
+    this.videoPartDurationsSec = const {},
     this.onTapCitation,
     this.onTapUrl,
   });
 
   final String markdown;
   final Map<String, int> videoDurationsSec;
+  final Map<String, Map<int, int>> videoPartDurationsSec;
   final void Function(CitationLinkSegment citation)? onTapCitation;
   final void Function(String url)? onTapUrl;
 
@@ -397,6 +416,7 @@ class MarkdownCitationView extends StatelessWidget {
             MarkdownParser.parseInlines(
               text,
               videoDurationsSec: videoDurationsSec,
+              videoPartDurationsSec: videoPartDurationsSec,
             ),
             theme,
             colorScheme,
@@ -507,6 +527,7 @@ class MarkdownCitationView extends StatelessWidget {
                         MarkdownParser.parseInlines(
                           item.text,
                           videoDurationsSec: videoDurationsSec,
+                          videoPartDurationsSec: videoPartDurationsSec,
                         ),
                         theme,
                         colorScheme,
@@ -543,6 +564,7 @@ class MarkdownCitationView extends StatelessWidget {
                         MarkdownParser.parseInlines(
                           cell,
                           videoDurationsSec: videoDurationsSec,
+                          videoPartDurationsSec: videoPartDurationsSec,
                         ),
                         theme,
                         colorScheme,

@@ -71,6 +71,22 @@ class ContentSearchCache {
     return _box.put(metaKey(meta.bvid), jsonEncode(meta.toJson()));
   }
 
+  CachedVideoContent? sanitizeContent(CachedVideoContent raw) {
+    final freshSub = hasFreshSubtitle(raw);
+    final negSub = hasNegativeSubtitle(raw);
+    final freshSum = hasFreshSummary(raw);
+    final negSum = hasNegativeSummary(raw);
+    if (!freshSub && !negSub && !freshSum && !negSum) {
+      return null;
+    }
+    return raw.copyWith(
+      clearSubtitleData: !freshSub,
+      clearSubtitleMissing: !negSub,
+      clearSummaryData: !freshSum,
+      clearSummaryMissing: !negSum,
+    );
+  }
+
   CachedVideoContent? getContent(String bvid, int cid) {
     final raw = _box.get(contentKey(bvid, cid));
     if (raw == null || raw.isEmpty) return null;
@@ -83,7 +99,7 @@ class ContentSearchCache {
           _isExpired(content.updatedAtMs, contentTtl)) {
         return null;
       }
-      return content;
+      return sanitizeContent(content);
     } catch (_) {
       return null;
     }
@@ -173,7 +189,9 @@ class ContentSearchCache {
               _isExpired(content.updatedAtMs, contentTtl)) {
             continue;
           }
-          (contentsByBvid[content.bvid] ??= []).add(content);
+          final sanitized = sanitizeContent(content);
+          if (sanitized == null) continue;
+          (contentsByBvid[sanitized.bvid] ??= []).add(sanitized);
         } catch (_) {}
       }
     }
@@ -209,6 +227,7 @@ class ContentSearchCache {
 
   Future<int> pruneExpired() async {
     final keysToDelete = <dynamic>[];
+    final entriesToRewrite = <String, String>{};
     for (final entry in _box.toMap().entries) {
       final key = entry.key;
       final raw = entry.value;
@@ -242,6 +261,16 @@ class ContentSearchCache {
               content.cid <= 0 ||
               _isExpired(content.updatedAtMs, contentTtl)) {
             keysToDelete.add(key);
+            continue;
+          }
+          final sanitized = sanitizeContent(content);
+          if (sanitized == null) {
+            keysToDelete.add(key);
+          } else {
+            final reencoded = jsonEncode(sanitized.toJson());
+            if (reencoded != raw) {
+              entriesToRewrite[key] = reencoded;
+            }
           }
         } catch (_) {
           keysToDelete.add(key);
@@ -251,7 +280,10 @@ class ContentSearchCache {
     if (keysToDelete.isNotEmpty) {
       await _box.deleteAll(keysToDelete);
     }
-    return keysToDelete.length;
+    if (entriesToRewrite.isNotEmpty) {
+      await _box.putAll(entriesToRewrite);
+    }
+    return keysToDelete.length + entriesToRewrite.length;
   }
 
   Future<void> clearAll() => _box.clear();

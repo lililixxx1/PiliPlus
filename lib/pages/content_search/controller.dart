@@ -1,9 +1,9 @@
-import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/search.dart';
 import 'package:PiliPlus/models/common/search/video_search_type.dart';
 import 'package:PiliPlus/models_new/fav/fav_folder/list.dart';
 import 'package:PiliPlus/models_new/video/video_detail/dimension.dart';
+import 'package:PiliPlus/pages/content_search/models/cached_content.dart';
 import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
 import 'package:PiliPlus/pages/content_search/models/search_options.dart';
 import 'package:PiliPlus/pages/content_search/models/search_result.dart';
@@ -17,6 +17,7 @@ import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -84,6 +85,9 @@ class ContentSearchController extends GetxController {
 
   FetchScheduler? _activeScheduler;
   CancelToken? _aiCancelToken;
+  int _favFoldersRequestSeq = 0;
+  int _aiSessionSeq = 0;
+  int _aiRequestSeq = 0;
 
   @override
   void onInit() {
@@ -105,9 +109,14 @@ class ContentSearchController extends GetxController {
     accountSelection.value =
         ContentFetchAccountSelection.fromStorageValue(savedAccount);
 
-    llmConfig.value = LlmConfig.loadFromBox(GStorage.setting);
+    llmConfig.value = LlmConfig.loadFromBox(
+      GStorage.setting,
+      secretBox: GStorage.contentSearchSecrets,
+    );
     refreshCacheStats();
-    loadUserFavFolders();
+    if (scope.value == .fav && accountSelection.value.mode != .anonymous) {
+      loadUserFavFolders();
+    }
   }
 
   @override
@@ -132,7 +141,7 @@ class ContentSearchController extends GetxController {
       .specific =>
         loggedInAccounts.any((a) => a.mid == sel.mid)
             ? '指定小号 (${sel.mid})'
-            : '主账号 (原指定号已失效)',
+            : '指定小号已失效 (将按匿名处理)',
     };
   }
 
@@ -148,6 +157,26 @@ class ContentSearchController extends GetxController {
     return map;
   }
 
+  Map<String, Map<int, int>> get knownVideoPartDurationsSec {
+    final map = <String, Map<int, int>>{};
+    final current = report.value;
+    if (current == null) return map;
+    for (final item in current.results) {
+      final pages = item.meta?.pages;
+      if (pages == null || pages.isEmpty) continue;
+      final byPart = <int, int>{};
+      for (final p in pages) {
+        if (p.page > 0 && p.duration > 0) {
+          byPart[p.page] = p.duration;
+        }
+      }
+      if (byPart.isNotEmpty) {
+        map[item.bvid] = byPart;
+      }
+    }
+    return map;
+  }
+
   void refreshCacheStats() {
     try {
       cacheStats.value = cache.getStats();
@@ -155,16 +184,25 @@ class ContentSearchController extends GetxController {
   }
 
   Future<void> loadUserFavFolders() async {
-    if (!Accounts.main.isLogin || isLoadingFavFolders.value) return;
+    final selection = accountSelection.value;
+    final reqSeq = ++_favFoldersRequestSeq;
+    if (selection.mode == .anonymous) {
+      favFolders.clear();
+      isLoadingFavFolders.value = false;
+      return;
+    }
     isLoadingFavFolders.value = true;
     try {
-      final res = await FavHttp.allFavFolders(Accounts.main.mid);
-      if (res case Success(:final response)) {
-        favFolders.assignAll(response.list ?? const []);
-      }
+      final folders = await PiliContentBiliApi.fetchFavFolders(
+        accountSelection: selection,
+      );
+      if (isClosed || reqSeq != _favFoldersRequestSeq) return;
+      favFolders.assignAll(folders);
     } catch (_) {
     } finally {
-      isLoadingFavFolders.value = false;
+      if (!isClosed && reqSeq == _favFoldersRequestSeq) {
+        isLoadingFavFolders.value = false;
+      }
     }
   }
 
@@ -177,6 +215,11 @@ class ContentSearchController extends GetxController {
     scope.value = next;
     if (next.needsTarget) {
       scopeTargetController.text = _scopeTargets[next] ?? '';
+    }
+    if (next == .fav &&
+        favFolders.isEmpty &&
+        accountSelection.value.mode != .anonymous) {
+      loadUserFavFolders();
     }
   }
 
@@ -204,17 +247,40 @@ class ContentSearchController extends GetxController {
   Future<void> setAccountSelection(
     ContentFetchAccountSelection selection,
   ) async {
+    final changed = accountSelection.value != selection;
     accountSelection.value = selection;
     await GStorage.setting.put(
       SettingBoxKey.contentSearchAccountMid,
       selection.toStorageValue(),
     );
+    if (!changed) return;
+
+    _favFoldersRequestSeq++;
+    favFolders.clear();
+    isLoadingFavFolders.value = false;
+    _scopeTargets.remove(.fav);
+    if (scope.value == .fav) {
+      scopeTargetController.clear();
+    }
+    clearAiChat();
+    if (scope.value == .fav && selection.mode != .anonymous) {
+      loadUserFavFolders();
+    }
   }
 
   Future<void> saveLlmConfig(LlmConfig config) async {
+    final switchedService = !llmConfig.value.hasSameServiceTarget(config);
     llmConfig.value = config;
-    await config.saveToBox(GStorage.setting);
-    SmartDialog.showToast('已保存 AI 配置');
+    await config.saveToBox(
+      GStorage.setting,
+      secretBox: GStorage.contentSearchSecrets,
+    );
+    if (switchedService && (aiMessages.isNotEmpty || aiLoading.value)) {
+      clearAiChat();
+      SmartDialog.showToast('已切换 AI 服务并开启新对话');
+    } else {
+      SmartDialog.showToast('已保存 AI 配置');
+    }
   }
 
   Future<void> fetchModelsFor(LlmConfig config) async {
@@ -271,6 +337,12 @@ class ContentSearchController extends GetxController {
     final options = buildOptions();
     if (options.effectiveMatchPattern.isEmpty) {
       SmartDialog.showToast('请输入搜索关键词或匹配表达式');
+      return;
+    }
+    if (options.cacheOnly &&
+        (options.scope == .up || options.scope == .bvids) &&
+        options.scopeTarget.isEmpty) {
+      SmartDialog.showToast('请输入${options.scope.label}目标');
       return;
     }
     if (!options.cacheOnly &&
@@ -331,6 +403,7 @@ class ContentSearchController extends GetxController {
   }
 
   void clearAiChat() {
+    _aiSessionSeq++;
     _aiCancelToken?.cancel();
     _aiCancelToken = null;
     aiLoading.value = false;
@@ -355,6 +428,8 @@ class ContentSearchController extends GetxController {
     _aiCancelToken?.cancel();
     final cancelToken = CancelToken();
     _aiCancelToken = cancelToken;
+    final sessionSeq = _aiSessionSeq;
+    final reqSeq = ++_aiRequestSeq;
 
     aiMessages.add(
       AiChatTurn(
@@ -374,6 +449,12 @@ class ContentSearchController extends GetxController {
         history: priorHistory,
         cancelToken: cancelToken,
       );
+      if (isClosed ||
+          sessionSeq != _aiSessionSeq ||
+          reqSeq != _aiRequestSeq ||
+          cancelToken.isCancelled) {
+        return;
+      }
       aiAnswer.value = answer;
       aiMessages.add(
         AiChatTurn(
@@ -383,6 +464,12 @@ class ContentSearchController extends GetxController {
         ),
       );
     } catch (e) {
+      if (isClosed ||
+          sessionSeq != _aiSessionSeq ||
+          reqSeq != _aiRequestSeq ||
+          cancelToken.isCancelled) {
+        return;
+      }
       final errText = e.toString();
       aiError.value = errText;
       aiMessages.add(
@@ -394,10 +481,14 @@ class ContentSearchController extends GetxController {
         ),
       );
     } finally {
-      if (_aiCancelToken == cancelToken) {
-        _aiCancelToken = null;
+      if (!isClosed &&
+          sessionSeq == _aiSessionSeq &&
+          reqSeq == _aiRequestSeq) {
+        if (_aiCancelToken == cancelToken) {
+          _aiCancelToken = null;
+        }
+        aiLoading.value = false;
       }
-      aiLoading.value = false;
     }
   }
 
@@ -405,10 +496,53 @@ class ContentSearchController extends GetxController {
     _aiCancelToken?.cancel();
   }
 
+  Future<VideoPageMeta?> _pickPartSheet(CachedVideoMeta meta) async {
+    final ctx = Get.context;
+    if (ctx == null) return null;
+    return showModalBottomSheet<VideoPageMeta>(
+      context: ctx,
+      useSafeArea: true,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: .min,
+          crossAxisAlignment: .start,
+          children: [
+            Padding(
+              padding: const .fromLTRB(16, 14, 16, 8),
+              child: Text(
+                '该视频有 ${meta.pages.length} 个分 P，请选择要跳转的分 P',
+                style: Theme.of(sheetCtx).textTheme.titleSmall,
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: meta.pages.length,
+                itemBuilder: (_, idx) {
+                  final p = meta.pages[idx];
+                  return ListTile(
+                    dense: true,
+                    title: Text(
+                      'P${p.page}${p.part.isNotEmpty ? " · ${p.part}" : ""}',
+                      maxLines: 1,
+                      overflow: .ellipsis,
+                    ),
+                    onTap: () => Navigator.of(sheetCtx).pop(p),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> jumpToVideo({
     required String bvid,
     int? aid,
     int? cid,
+    int? part,
     int? progressMs,
     String? title,
     String? cover,
@@ -422,7 +556,37 @@ class ContentSearchController extends GetxController {
 
     final meta = cache.getMeta(bvid);
     if (meta != null) {
-      resolvedCid ??= meta.pages.firstOrNull?.cid;
+      if (resolvedCid == null || resolvedCid <= 0) {
+        if (part != null && part > 0) {
+          resolvedCid = meta.pages
+              .firstWhereOrNull((p) => p.page == part)
+              ?.cid;
+        } else if (meta.pages.length > 1) {
+          // Try disambiguating using hits near progressMs from the active report.
+          final targetSec = progressMs != null ? progressMs / 1000.0 : null;
+          final matchingCids = <int>{};
+          final currentRes = report.value?.results
+              .firstWhereOrNull((r) => r.bvid == bvid);
+          if (targetSec != null && currentRes != null) {
+            for (final h in currentRes.hits) {
+              if (h.cid > 0 &&
+                  h.fromSec != null &&
+                  (h.fromSec! - targetSec).abs() <= 15) {
+                matchingCids.add(h.cid);
+              }
+            }
+          }
+          if (matchingCids.length == 1) {
+            resolvedCid = matchingCids.first;
+          } else {
+            final picked = await _pickPartSheet(meta);
+            if (picked == null) return;
+            resolvedCid = picked.cid;
+          }
+        } else {
+          resolvedCid = meta.pages.firstOrNull?.cid;
+        }
+      }
       resolvedDim ??= meta.toDimension(resolvedCid);
       resolvedAid ??= meta.aid;
       resolvedTitle ??= meta.title;

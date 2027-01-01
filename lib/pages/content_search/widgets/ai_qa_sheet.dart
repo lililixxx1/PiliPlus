@@ -378,8 +378,11 @@ class _ContentAiQaSheetState extends State<ContentAiQaSheet> {
             child: MarkdownCitationView(
               markdown: turn.content,
               videoDurationsSec: widget.controller.knownVideoDurationsSec,
+              videoPartDurationsSec:
+                  widget.controller.knownVideoPartDurationsSec,
               onTapCitation: (seg) => widget.controller.jumpToVideo(
                 bvid: seg.bvid,
+                part: seg.part,
                 progressMs: seg.progressMs,
               ),
               onTapUrl: PageUtils.handleWebview,

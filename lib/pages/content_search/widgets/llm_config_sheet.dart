@@ -29,6 +29,8 @@ class ContentLlmConfigSheet extends StatefulWidget {
 
 class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
   late LlmProvider _provider;
+  late String _activeScopeKey;
+  final Map<String, String> _draftKeysByScope = {};
   late final TextEditingController _baseUrlCtrl;
   late final TextEditingController _apiKeyCtrl;
   late final TextEditingController _modelCtrl;
@@ -67,6 +69,10 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
       _refreshLocalCacheStats();
     }
     _provider = cfg.provider;
+    _activeScopeKey = cfg.currentScopeKey;
+    if (_activeScopeKey.isNotEmpty) {
+      _draftKeysByScope[_activeScopeKey] = cfg.apiKey.trim();
+    }
     _baseUrlCtrl = TextEditingController(text: cfg.baseUrl);
     _apiKeyCtrl = TextEditingController(text: cfg.apiKey);
     _modelCtrl = TextEditingController(text: cfg.model);
@@ -89,12 +95,17 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
     } catch (_) {}
   }
 
-  LlmConfig _buildDraft() => LlmConfig(
-    provider: _provider,
-    baseUrl: _baseUrlCtrl.text.trim(),
-    apiKey: _apiKeyCtrl.text.trim(),
-    model: _modelCtrl.text.trim(),
-  );
+  LlmConfig _buildDraft() {
+    final effectiveBase = _baseUrlCtrl.text.trim();
+    final scopeKey = LlmConfig.credentialScopeKey(_provider, effectiveBase);
+    return LlmConfig(
+      provider: _provider,
+      baseUrl: effectiveBase,
+      apiKey: _apiKeyCtrl.text.trim(),
+      apiKeyScope: scopeKey.isNotEmpty ? scopeKey : null,
+      model: _modelCtrl.text.trim(),
+    );
+  }
 
   String _normUrl(String raw) =>
       raw.trim().toLowerCase().replaceFirst(RegExp(r'/+$'), '');
@@ -104,12 +115,49 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
         _normUrl(_baseUrlCtrl.text) == _normUrl(preset.baseUrl);
   }
 
-  void _applyPreset(LlmPreset preset) {
+  void _onTargetChanged(
+    LlmProvider nextProvider, {
+    String? nextBaseUrl,
+    String? nextModel,
+  }) {
     setState(() {
-      _provider = preset.provider;
-      _baseUrlCtrl.text = preset.baseUrl;
-      _modelCtrl.text = preset.model;
+      if (_activeScopeKey.isNotEmpty) {
+        _draftKeysByScope[_activeScopeKey] = _apiKeyCtrl.text.trim();
+      }
+      _provider = nextProvider;
+      if (nextBaseUrl != null) {
+        _baseUrlCtrl.text = nextBaseUrl;
+      }
+      if (nextModel != null) {
+        _modelCtrl.text = nextModel;
+      }
+      final nextScope = LlmConfig.credentialScopeKey(
+        _provider,
+        _baseUrlCtrl.text,
+      );
+      if (nextScope != _activeScopeKey) {
+        _activeScopeKey = nextScope;
+        if (nextScope.isEmpty) {
+          _apiKeyCtrl.text = '';
+        } else {
+          _apiKeyCtrl.text =
+              _draftKeysByScope[nextScope] ??
+              LlmConfig.loadApiKeyForScope(
+                GStorage.contentSearchSecrets,
+                _provider,
+                _baseUrlCtrl.text,
+              );
+        }
+      }
     });
+  }
+
+  void _applyPreset(LlmPreset preset) {
+    _onTargetChanged(
+      preset.provider,
+      nextBaseUrl: preset.baseUrl,
+      nextModel: preset.model,
+    );
   }
 
   Future<void> _setAccount(ContentFetchAccountSelection selection) async {
@@ -158,7 +206,10 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
     if (ctrl != null) {
       await ctrl.saveLlmConfig(draft);
     } else {
-      await draft.saveToBox(GStorage.setting);
+      await draft.saveToBox(
+        GStorage.setting,
+        secretBox: GStorage.contentSearchSecrets,
+      );
       SmartDialog.showToast('已保存 AI 配置');
     }
     widget.onConfigSaved?.call(draft);
@@ -392,7 +443,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
               ),
               const SizedBox(height: 8),
               Text(
-                '快捷预设（点击仅填充协议/地址/模型，不会清空密钥）',
+                '快捷预设（各服务地址独立保存密钥，切换协议/地址/端口时不会复用旧密钥）',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colorScheme.outline,
                   fontSize: 11.5,
@@ -437,7 +488,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
                           style: const TextStyle(fontSize: 12),
                         ),
                         selected: _provider == p,
-                        onSelected: (_) => setState(() => _provider = p),
+                        onSelected: (_) => _onTargetChanged(p),
                       ),
                     )
                     .toList(),
@@ -445,7 +496,7 @@ class _ContentLlmConfigSheetState extends State<ContentLlmConfigSheet> {
               const SizedBox(height: 10),
               TextField(
                 controller: _baseUrlCtrl,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => _onTargetChanged(_provider),
                 style: const TextStyle(fontSize: 13),
                 decoration: InputDecoration(
                   isDense: true,

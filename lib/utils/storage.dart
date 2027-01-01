@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:PiliPlus/models/model_owner.dart';
 import 'package:PiliPlus/models/user/danmaku_rule_adapter.dart';
 import 'package:PiliPlus/models/user/info.dart';
+import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/accounts/account_adapter.dart';
@@ -11,6 +12,7 @@ import 'package:PiliPlus/utils/accounts/account_type_adapter.dart';
 import 'package:PiliPlus/utils/accounts/cookie_jar_adapter.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/set_int_adapter.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:hive_ce/hive.dart';
@@ -25,6 +27,7 @@ abstract final class GStorage {
   static late final Box<int> watchProgress;
   static late final Box<Uint8List>? reply;
   static late final Box<String> contentSearchCache;
+  static late final Box<String> contentSearchSecrets;
 
   static Future<void> init() async {
     Hive.init(path.join(appSupportDirPath, 'hive'));
@@ -70,7 +73,15 @@ abstract final class GStorage {
           return deletedEntries > 10;
         },
       ).then((res) => contentSearchCache = res),
+      Hive.openBox<String>(
+        'contentSearchSecrets',
+        compactionStrategy: (int entries, int deletedEntries) {
+          return deletedEntries > 10;
+        },
+      ).then((res) => contentSearchSecrets = res),
     ]);
+
+    await LlmConfig.migrateLegacyApiKey(setting, contentSearchSecrets);
 
     for (final account in Accounts.account.values) {
       account
@@ -92,8 +103,10 @@ abstract final class GStorage {
   }
 
   static String exportAllSettings() {
+    final settingMap = Map<dynamic, dynamic>.from(setting.toMap())
+      ..remove(SettingBoxKey.contentSearchLlmApiKey);
     return Utils.jsonEncoder.convert({
-      setting.name: setting.toMap(),
+      setting.name: settingMap,
       video.name: video.toMap(),
     });
   }
@@ -104,7 +117,10 @@ abstract final class GStorage {
   static Future<List<void>> importAllJsonSettings(
     Map<String, dynamic> map,
   ) {
-    final settingJson = map[setting.name];
+    final settingJson = map[setting.name] is Map
+        ? (Map<dynamic, dynamic>.from(map[setting.name] as Map)
+            ..remove(SettingBoxKey.contentSearchLlmApiKey))
+        : map[setting.name];
     final videoJson = map[video.name];
     return Future.wait([
       setting.clear().whenComplete(() => setting.putAll(settingJson)),
@@ -134,6 +150,7 @@ abstract final class GStorage {
       Accounts.account.compact(),
       watchProgress.compact(),
       contentSearchCache.compact(),
+      contentSearchSecrets.compact(),
       ?reply?.compact(),
     ]);
   }
@@ -148,6 +165,7 @@ abstract final class GStorage {
       Accounts.account.close(),
       watchProgress.close(),
       contentSearchCache.close(),
+      contentSearchSecrets.close(),
       ?reply?.close(),
     ]);
   }
@@ -162,6 +180,7 @@ abstract final class GStorage {
       Accounts.clear(),
       watchProgress.clear(),
       contentSearchCache.clear(),
+      contentSearchSecrets.clear(),
       ?reply?.clear(),
     ]);
   }

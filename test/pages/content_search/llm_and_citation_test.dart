@@ -7,6 +7,7 @@ import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
 import 'package:PiliPlus/pages/content_search/models/search_result.dart';
 import 'package:PiliPlus/pages/content_search/services/citation_parser.dart';
 import 'package:PiliPlus/pages/content_search/services/llm_service.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -50,6 +51,19 @@ void main() {
       final links = segs.whereType<CitationLinkSegment>().toList();
       expect(links.length, 1);
       expect(links.first.seconds, 60);
+    });
+
+    test('parses multi-part citations [BV P2 mm:ss] and checks per-part duration', () {
+      final segs = CitationParser.parse(
+        '[BV1ab411c7mD P2 01:20] [BV1ab411c7mD P1 05:00]',
+        videoPartDurationsSec: const {
+          'BV1ab411c7mD': {1: 120, 2: 200},
+        },
+      );
+      final links = segs.whereType<CitationLinkSegment>().toList();
+      expect(links.length, 1);
+      expect(links.first.part, 2);
+      expect(links.first.seconds, 80);
     });
   });
 
@@ -420,39 +434,145 @@ void main() {
       expect(ctx, contains('第 0 句字幕'));
       expect(ctx.length, lessThanOrEqualTo(2500 + 250));
     });
+
+    test('buildAuthHeaders blocks API key reuse across mismatched host/port/provider', () {
+      final scopeA = LlmConfig.credentialScopeKey(
+        .openai,
+        'https://service-a.example.com:8443/v1',
+      );
+      final scopeB = LlmConfig.credentialScopeKey(
+        .openai,
+        'https://service-a.example.com:9443/v1',
+      );
+      expect(scopeA, isNot(scopeB));
+
+      final mismatched = LlmConfig(
+        provider: .openai,
+        baseUrl: 'https://service-b.example.com/v1',
+        apiKey: 'sk-from-service-a',
+        apiKeyScope: scopeA,
+      );
+      expect(() => LlmService.buildAuthHeaders(mismatched), throwsA(isA<LlmException>()));
+      expect(
+        const LlmConfig(
+          provider: .openai,
+          baseUrl: 'https://service-a.example.com:8443/v1',
+        ).hasSameServiceTarget(
+          const LlmConfig(
+            provider: .openai,
+            baseUrl: 'https://service-a.example.com:9443/v1',
+          ),
+        ),
+        isFalse,
+      );
+    });
+
+    test('buildPromptContext emits P<n> tags for multi-part hits', () {
+      const multiMeta = CachedVideoMeta(
+        bvid: 'BV1ab411c7mD',
+        title: '多P视频',
+        pages: [
+          VideoPageMeta(page: 1, cid: 11, duration: 180),
+          VideoPageMeta(page: 2, cid: 22, duration: 180),
+        ],
+        fetchedAtMs: 1,
+      );
+      const multiResults = [
+        VideoSearchResult(
+          candidate: ContentSearchCandidate(
+            bvid: 'BV1ab411c7mD',
+            title: '多P视频',
+          ),
+          meta: multiMeta,
+          hits: [
+            ContentHit(
+              source: .subtitle,
+              part: 2,
+              cid: 22,
+              fromSec: 80,
+              content: '仅 P2 命中',
+            ),
+          ],
+        ),
+      ];
+      final prompt = LlmService.buildPromptContext(
+        question: '总结',
+        results: multiResults,
+      );
+      expect(prompt, contains('[BV1ab411c7mD P2 01:20]'));
+    });
   });
 
-  test('LlmConfig persists to and restores from Hive setting box', () async {
+  test('LlmConfig stores API keys isolated per target in secretBox and migrates legacy key', () async {
     final dir = await Directory.systemTemp.createTemp('pili-llm-cfg-test-');
     Hive.init(dir.path);
     final box = await Hive.openBox<dynamic>('settingTest');
+    final secretBox = await Hive.openBox<String>('secretTest');
     try {
+      // Legacy migration test.
+      await box.put(SettingBoxKey.contentSearchLlmProvider, 'openai');
+      await box.put(
+        SettingBoxKey.contentSearchLlmBaseUrl,
+        'https://api.deepseek.com',
+      );
+      await box.put(SettingBoxKey.contentSearchLlmApiKey, 'sk-legacy-deepseek');
+      await LlmConfig.migrateLegacyApiKey(box, secretBox);
+      expect(box.containsKey(SettingBoxKey.contentSearchLlmApiKey), isFalse);
+      expect(
+        LlmConfig.loadApiKeyForScope(
+          secretBox,
+          .openai,
+          'https://api.deepseek.com',
+        ),
+        'sk-legacy-deepseek',
+      );
+
+      // Save Gemini key; setting box must never contain key plaintext.
       const cfg = LlmConfig(
         provider: .gemini,
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
         apiKey: 'AIzaTestKey',
         model: 'gemini-2.5-flash',
       );
-      await cfg.saveToBox(box);
-      final loaded = LlmConfig.loadFromBox(box);
+      await cfg.saveToBox(box, secretBox: secretBox);
+      expect(box.containsKey(SettingBoxKey.contentSearchLlmApiKey), isFalse);
+      final loaded = LlmConfig.loadFromBox(box, secretBox: secretBox);
       expect(loaded.provider, LlmProvider.gemini);
       expect(loaded.baseUrl, cfg.baseUrl);
       expect(loaded.apiKey, cfg.apiKey);
       expect(loaded.model, cfg.model);
 
+      // Switching to Anthropic does not expose Gemini key and keeps DeepSeek key isolated.
       const claudeCfg = LlmConfig(
         provider: .anthropic,
         baseUrl: 'https://api.anthropic.com/v1',
         apiKey: 'sk-ant-test',
         model: 'claude-sonnet-4-5',
       );
-      await claudeCfg.saveToBox(box);
-      final loadedClaude = LlmConfig.loadFromBox(box);
+      await claudeCfg.saveToBox(box, secretBox: secretBox);
+      expect(box.containsKey(SettingBoxKey.contentSearchLlmApiKey), isFalse);
+      final loadedClaude = LlmConfig.loadFromBox(box, secretBox: secretBox);
       expect(loadedClaude.provider, LlmProvider.anthropic);
-      expect(loadedClaude.baseUrl, claudeCfg.baseUrl);
-      expect(loadedClaude.model, claudeCfg.model);
+      expect(loadedClaude.apiKey, 'sk-ant-test');
+      expect(
+        LlmConfig.loadApiKeyForScope(
+          secretBox,
+          .gemini,
+          'https://generativelanguage.googleapis.com/v1beta',
+        ),
+        'AIzaTestKey',
+      );
+      expect(
+        LlmConfig.loadApiKeyForScope(
+          secretBox,
+          .openai,
+          'https://api.deepseek.com',
+        ),
+        'sk-legacy-deepseek',
+      );
     } finally {
       await box.close();
+      await secretBox.close();
       await Hive.close();
       if (dir.existsSync()) {
         await dir.delete(recursive: true);

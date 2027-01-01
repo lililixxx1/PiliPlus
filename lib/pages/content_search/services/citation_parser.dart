@@ -1,10 +1,11 @@
 import 'package:PiliPlus/pages/content_search/models/llm_config.dart';
 
 abstract final class CitationParser {
-  // Matches e.g. [BV1ab411c7mD 02:35], [BV1ab411c7mD 1:02:03],
-  // [BV1ab411c7mD @ 02:35], [BV1ab411c7mD 02:35-03:00], fullwidth colon.
+  // Matches e.g. [BV1ab411c7mD 02:35], [BV1ab411c7mD P2 02:35],
+  // [BV1ab411c7mD 1:02:03], [BV1ab411c7mD @ 02:35], [BV1ab411c7mD 02:35-03:00],
+  // and fullwidth colon.
   static final _citationRegex = RegExp(
-    r'\[(BV1[0-9A-Za-z]{9})\s*(?:@\s*|\+\s*|,\s*)?(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?(?:\s*[-~～]\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?\]',
+    r'\[(BV1[0-9A-Za-z]{9})(?:\s+[Pp](\d{1,3}))?\s*(?:@\s*|\+\s*|,\s*)?(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?(?:\s*[-~～]\s*\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?\]',
     caseSensitive: false,
   );
 
@@ -24,6 +25,7 @@ abstract final class CitationParser {
   static List<CitationSegment> parse(
     String text, {
     Map<String, int> videoDurationsSec = const {},
+    Map<String, Map<int, int>> videoPartDurationsSec = const {},
   }) {
     if (text.isEmpty) return const [];
     final segments = <CitationSegment>[];
@@ -39,9 +41,11 @@ abstract final class CitationParser {
       final raw = match.group(0)!;
       final bvidRaw = match.group(1)!;
       final bvid = 'BV${bvidRaw.substring(2)}';
-      final g1 = int.tryParse(match.group(2) ?? '');
-      final g2 = int.tryParse(match.group(3) ?? '');
-      final g3Raw = match.group(4);
+      final partRaw = match.group(2);
+      final part = partRaw != null ? int.tryParse(partRaw) : null;
+      final g1 = int.tryParse(match.group(3) ?? '');
+      final g2 = int.tryParse(match.group(4) ?? '');
+      final g3Raw = match.group(5);
       final g3 = g3Raw != null ? int.tryParse(g3Raw) : null;
 
       int? seconds;
@@ -55,17 +59,28 @@ abstract final class CitationParser {
         }
       }
 
-      final duration = videoDurationsSec[bvid] ?? videoDurationsSec[bvidRaw];
+      final partDuration = part != null
+          ? (videoPartDurationsSec[bvid]?[part] ??
+                videoPartDurationsSec[bvidRaw]?[part])
+          : null;
+      final duration =
+          partDuration ??
+          videoDurationsSec[bvid] ??
+          videoDurationsSec[bvidRaw];
       final outOfBounds =
-          duration != null && duration > 0 && seconds != null && seconds > duration + 10;
+          duration != null &&
+          duration > 0 &&
+          seconds != null &&
+          seconds > duration + 10;
 
-      if (seconds == null || outOfBounds) {
+      if (seconds == null || outOfBounds || (part != null && part <= 0)) {
         segments.add(CitationTextSegment(raw));
       } else {
         segments.add(
           CitationLinkSegment(
             raw: raw,
             bvid: bvid,
+            part: part,
             seconds: seconds,
             displayTime: formatTimestamp(seconds),
           ),

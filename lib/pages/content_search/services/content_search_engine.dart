@@ -265,6 +265,7 @@ class ContentSearchEngine {
           candidate: candidate,
           meta: meta,
           contents: contents,
+          summaryFallbackOnly: options.summaryFallbackOnly,
           maxHits: options.maxHitsPerVideo,
         );
 
@@ -391,14 +392,53 @@ class ContentSearchEngine {
     Stopwatch stopwatch,
     void Function(ContentSearchProgress progress)? onProgress,
   ) {
+    ContentSearchReport emptyWithError(String message) => ContentSearchReport(
+      query: options.query,
+      matchPattern: matchPattern,
+      isRegex: options.isRegex,
+      cacheOnly: true,
+      candidatesCount: 0,
+      fetchedCount: 0,
+      cacheHits: 0,
+      cacheMisses: 0,
+      networkRequests: 0,
+      results: const [],
+      candidatePool: const [],
+      errors: [ContentSearchError(stage: 'pool', message: message)],
+      durationMs: stopwatch.elapsedMilliseconds,
+    );
+
     final bundles = cache.loadAllValidCachedVideos();
-    final filterBvids = options.scope == .bvids
-        ? ScopeTargetParser.parseBvids(options.scopeTarget).toSet()
-        : null;
+    Set<String>? filterBvids;
+    int? filterUpMid;
+    switch (options.scope) {
+      case .all:
+        break;
+      case .up:
+        filterUpMid = ScopeTargetParser.parseUpMid(options.scopeTarget);
+        if (filterUpMid == null) {
+          return emptyWithError('请输入有效的 UP 主 UID 或空间链接');
+        }
+      case .bvids:
+        final parsed = ScopeTargetParser.parseBvids(options.scopeTarget);
+        if (parsed.isEmpty) {
+          return emptyWithError('未识别到有效的 BV 号');
+        }
+        filterBvids = parsed.toSet();
+      case .fav:
+      case .toview:
+      case .history:
+      case .season:
+        return emptyWithError(
+          '仅缓存模式暂不支持按「${options.scope.label}」筛选，请切换为「全部本机缓存」「UP主」或「指定BV」',
+        );
+    }
+
     final filtered = bundles.where((b) {
-      if (filterBvids != null &&
-          filterBvids.isNotEmpty &&
-          !filterBvids.contains(b.meta.bvid)) {
+      if (filterBvids != null && !filterBvids.contains(b.meta.bvid)) {
+        return false;
+      }
+      if (filterUpMid != null && b.meta.upMid != filterUpMid) {
         return false;
       }
       if (options.sinceTimestampSec != null &&
@@ -436,6 +476,7 @@ class ContentSearchEngine {
         candidate: candidate,
         meta: bundle.meta,
         contents: bundle.contents,
+        summaryFallbackOnly: options.summaryFallbackOnly,
         maxHits: options.maxHitsPerVideo,
       );
       if (hits.isNotEmpty) {
@@ -722,6 +763,7 @@ class ContentSearchEngine {
               part: pageMeta.page,
               updater: (cur) => cur.copyWith(
                 part: pageMeta.page,
+                clearSubtitleData: true,
                 subtitleMissingAtMs: _nowMs,
               ),
             );
@@ -743,6 +785,7 @@ class ContentSearchEngine {
             part: pageMeta.page,
             updater: (cur) => cur.copyWith(
               part: pageMeta.page,
+              clearSubtitleData: true,
               subtitleMissingAtMs: _nowMs,
             ),
           );
@@ -836,6 +879,7 @@ class ContentSearchEngine {
               part: pageMeta.page,
               updater: (cur) => cur.copyWith(
                 part: pageMeta.page,
+                clearSummaryData: true,
                 summaryMissingAtMs: _nowMs,
               ),
             );

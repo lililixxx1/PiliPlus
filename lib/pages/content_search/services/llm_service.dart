@@ -247,6 +247,9 @@ class LlmService {
       'content-type': 'application/json',
     };
     final key = config.apiKey.trim();
+    if (key.isNotEmpty && !config.isApiKeyScopeValid) {
+      throw const LlmException('接口地址或协议已变更，请重新确认该服务的 API Key');
+    }
     switch (config.provider) {
       case .openai:
         if (key.isNotEmpty) {
@@ -301,9 +304,12 @@ class LlmService {
         final ts = hit.fromSec != null
             ? CitationParser.formatTimestamp(hit.fromSec!.round())
             : '';
+        final isMultiPart =
+            hit.part > 1 || (item.meta?.pages.length ?? 0) > 1;
+        final partPrefix = isMultiPart ? ' P${hit.part}' : '';
         final tag = ts.isNotEmpty
-            ? '[${item.bvid} $ts]'
-            : '[${item.bvid} ${hit.source.label}]';
+            ? '[${item.bvid}$partPrefix $ts]'
+            : '[${item.bvid}$partPrefix ${hit.source.label}]';
         final text = (hit.context?.isNotEmpty ?? false)
             ? hit.context!
             : hit.content;
@@ -316,7 +322,7 @@ class LlmService {
 
     buf
       ..writeln('用户问题: ${redactSecrets(question.trim())}')
-      ..writeln('请严格基于以上片段回答；每处结论尽量附带可点击引用格式 `[BV号 mm:ss]`（如 `[BV1xx411c7mD 02:15]`），不要编造未出现的 BV 号或超出视频时长的时间戳。');
+      ..writeln('请严格基于以上片段回答；每处结论尽量附带可点击引用格式 `[BV号 mm:ss]`（多 P 视频请保留 `[BV号 P分P mm:ss]`），不要编造未出现的 BV 号或超出视频时长的时间戳。');
     return buf.toString();
   }
 
@@ -353,6 +359,10 @@ class LlmService {
         ..writeln(summary);
     }
 
+    final partNum = content?.part ?? 1;
+    final isMultiPart = partNum > 1 || meta.pages.length > 1;
+    final partTag = isMultiPart ? ' P$partNum' : '';
+
     final outlines = content?.outlines ?? const <OutlineSection>[];
     if (outlines.isNotEmpty) {
       buf
@@ -366,7 +376,7 @@ class LlmService {
         for (final part in sec.parts) {
           final ts = CitationParser.formatTimestamp(part.timestamp);
           final line =
-              '  - [${meta.bvid} $ts] ${redactSecrets(part.content.trim())}\n';
+              '  - [${meta.bvid}$partTag $ts] ${redactSecrets(part.content.trim())}\n';
           if (buf.length + line.length > maxChars - 400) break;
           buf.write(line);
         }
@@ -384,7 +394,7 @@ class LlmService {
         final rawLines = <String>[
           for (final cue in cues)
             if (cue.content.trim().isNotEmpty)
-              '- [${meta.bvid} ${CitationParser.formatTimestamp(cue.from.round())}] ${redactSecrets(cue.content.trim())}',
+              '- [${meta.bvid}$partTag ${CitationParser.formatTimestamp(cue.from.round())}] ${redactSecrets(cue.content.trim())}',
         ];
         final rawTotalLen = rawLines.fold<int>(
           0,
@@ -402,7 +412,9 @@ class LlmService {
           void flush() {
             if (bucketStart == null || textBuf.isEmpty) return;
             final ts = CitationParser.formatTimestamp(bucketStart!.round());
-            buckets.add('- [${meta.bvid} $ts] ${textBuf.toString().trim()}');
+            buckets.add(
+              '- [${meta.bvid}$partTag $ts] ${textBuf.toString().trim()}',
+            );
             bucketStart = null;
             textBuf.clear();
           }

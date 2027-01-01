@@ -278,11 +278,13 @@ class CachedVideoContent {
     String? subtitleVia,
     int? subtitleFetchedAtMs,
     int? subtitleMissingAtMs,
+    bool clearSubtitleData = false,
     bool clearSubtitleMissing = false,
     String? summary,
     List<OutlineSection>? outlines,
     int? summaryFetchedAtMs,
     int? summaryMissingAtMs,
+    bool clearSummaryData = false,
     bool clearSummaryMissing = false,
     int? updatedAtMs,
   }) {
@@ -290,16 +292,26 @@ class CachedVideoContent {
       bvid: bvid ?? this.bvid,
       cid: cid ?? this.cid,
       part: part ?? this.part,
-      subtitleCues: subtitleCues ?? this.subtitleCues,
-      subtitleLan: subtitleLan ?? this.subtitleLan,
-      subtitleVia: subtitleVia ?? this.subtitleVia,
-      subtitleFetchedAtMs: subtitleFetchedAtMs ?? this.subtitleFetchedAtMs,
+      subtitleCues: clearSubtitleData
+          ? null
+          : (subtitleCues ?? this.subtitleCues),
+      subtitleLan: clearSubtitleData
+          ? null
+          : (subtitleLan ?? this.subtitleLan),
+      subtitleVia: clearSubtitleData
+          ? null
+          : (subtitleVia ?? this.subtitleVia),
+      subtitleFetchedAtMs: clearSubtitleData
+          ? null
+          : (subtitleFetchedAtMs ?? this.subtitleFetchedAtMs),
       subtitleMissingAtMs: clearSubtitleMissing
           ? null
           : (subtitleMissingAtMs ?? this.subtitleMissingAtMs),
-      summary: summary ?? this.summary,
-      outlines: outlines ?? this.outlines,
-      summaryFetchedAtMs: summaryFetchedAtMs ?? this.summaryFetchedAtMs,
+      summary: clearSummaryData ? null : (summary ?? this.summary),
+      outlines: clearSummaryData ? null : (outlines ?? this.outlines),
+      summaryFetchedAtMs: clearSummaryData
+          ? null
+          : (summaryFetchedAtMs ?? this.summaryFetchedAtMs),
       summaryMissingAtMs: clearSummaryMissing
           ? null
           : (summaryMissingAtMs ?? this.summaryMissingAtMs),

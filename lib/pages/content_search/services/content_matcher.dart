@@ -144,6 +144,7 @@ abstract final class ContentMatcher {
     required ContentSearchCandidate candidate,
     CachedVideoMeta? meta,
     List<CachedVideoContent> contents = const [],
+    bool summaryFallbackOnly = false,
     int maxHits = 20,
   }) {
     final compiled = compile(pattern, isRegex: isRegex);
@@ -263,6 +264,10 @@ abstract final class ContentMatcher {
     // AI summary & outline matching.
     if (enabledSources.contains(ContentSource.summary)) {
       for (final partContent in contents) {
+        if (summaryFallbackOnly &&
+            (partContent.subtitleCues?.isNotEmpty ?? false)) {
+          continue;
+        }
         final summary = partContent.summary;
         if (summary != null && summary.isNotEmpty) {
           final kw = findMatchedKeywords(summary);

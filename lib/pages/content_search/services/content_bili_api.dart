@@ -13,6 +13,8 @@ import 'package:PiliPlus/models/common/member/web_ss_type.dart';
 import 'package:PiliPlus/models/common/search/video_search_type.dart';
 import 'package:PiliPlus/models/search/result.dart';
 import 'package:PiliPlus/models_new/fav/fav_detail/data.dart';
+import 'package:PiliPlus/models_new/fav/fav_folder/data.dart';
+import 'package:PiliPlus/models_new/fav/fav_folder/list.dart';
 import 'package:PiliPlus/models_new/later/data.dart';
 import 'package:PiliPlus/models_new/history/data.dart';
 import 'package:PiliPlus/models_new/member/search_archive/data.dart';
@@ -429,9 +431,41 @@ class PiliContentBiliApi implements ContentBiliApi {
             if (acc.mid == targetMid) return acc;
           }
         }
-        return Accounts.main;
+        return AnonymousAccount();
       case .main:
         return Accounts.main;
+    }
+  }
+
+  static Future<List<FavFolderInfo>> fetchFavFolders({
+    required ContentFetchAccountSelection accountSelection,
+  }) async {
+    if (accountSelection.mode == .anonymous) {
+      return const [];
+    }
+    final account = resolveFetchAccount(accountSelection);
+    if (!account.isLogin || account.mid <= 0) {
+      return const [];
+    }
+    final res = await Request().get(
+      Api.favFolder,
+      queryParameters: {'up_mid': account.mid},
+      options: Options(
+        extra: {'account': account},
+        validateStatus: _allow412,
+      ),
+    );
+    final failure = classifyBiliResponse(res.statusCode, res.data);
+    if (failure != .none || res.data is! Map || res.data['data'] is! Map) {
+      return const [];
+    }
+    try {
+      final data = FavFolderData.fromJson(
+        Map<String, dynamic>.from(res.data['data'] as Map),
+      );
+      return data.list ?? const [];
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -626,9 +660,7 @@ class PiliContentBiliApi implements ContentBiliApi {
     ContentFetchAccountSelection accountSelection =
         const ContentFetchAccountSelection.main(),
   }) async {
-    final account = accountSelection.mode == .anonymous
-        ? AnonymousAccount()
-        : Accounts.main;
+    final account = resolveFetchAccount(accountSelection);
     final res = await Request().get(
       Api.favResourceList,
       queryParameters: {
@@ -690,9 +722,14 @@ class PiliContentBiliApi implements ContentBiliApi {
     ContentFetchAccountSelection accountSelection =
         const ContentFetchAccountSelection.main(),
   }) async {
-    final account = accountSelection.mode == .anonymous
-        ? AnonymousAccount()
-        : Accounts.main;
+    final account = resolveFetchAccount(accountSelection);
+    if (!account.isLogin) {
+      return const ScheduledApiResponse.failed(
+        failureKind: .unauthorized,
+        code: -101,
+        message: '所选抓取账号未登录或已失效',
+      );
+    }
     final params = await WbiSign.makSign({
       'pn': page,
       'ps': 20,
@@ -759,9 +796,14 @@ class PiliContentBiliApi implements ContentBiliApi {
     ContentFetchAccountSelection accountSelection =
         const ContentFetchAccountSelection.main(),
   }) async {
-    final account = accountSelection.mode == .anonymous
-        ? AnonymousAccount()
-        : Accounts.history;
+    final account = resolveFetchAccount(accountSelection);
+    if (!account.isLogin) {
+      return const ScheduledApiResponse.failed(
+        failureKind: .unauthorized,
+        code: -101,
+        message: '所选抓取账号未登录或已失效',
+      );
+    }
     final res = await Request().get(
       Api.historyList,
       queryParameters: {

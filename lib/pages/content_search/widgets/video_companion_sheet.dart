@@ -15,6 +15,7 @@ import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
@@ -93,6 +94,9 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
   final List<AiChatTurn> _messages = [];
   bool _aiLoading = false;
   CancelToken? _aiCancelToken;
+  int _contentLoadSeq = 0;
+  int _aiSessionSeq = 0;
+  int _aiRequestSeq = 0;
 
   static const _quickPrompts = <({String label, String prompt})>[
     (
@@ -127,7 +131,10 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
         onRefreshWbiKeys: PiliContentBiliApi.invalidateWbiCache,
       );
       _llmService = LlmService();
-      _llmConfig = LlmConfig.loadFromBox(GStorage.setting);
+      _llmConfig = LlmConfig.loadFromBox(
+        GStorage.setting,
+        secretBox: GStorage.contentSearchSecrets,
+      );
       final savedAccount =
           GStorage.setting.get(SettingBoxKey.contentSearchAccountMid)
               as String?;
@@ -148,6 +155,7 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
   }
 
   Future<void> _loadVideoContent() async {
+    final loadSeq = ++_contentLoadSeq;
     setState(() => _isLoadingContent = true);
     try {
       final res = await _engine.readSingleVideo(
@@ -155,13 +163,13 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
         part: widget.part,
         accountSelection: _accountSelection,
       );
-      if (!mounted) return;
+      if (!mounted || loadSeq != _contentLoadSeq) return;
       setState(() {
         _readResult = res;
         _isLoadingContent = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || loadSeq != _contentLoadSeq) return;
       setState(() {
         _readResult = SingleVideoReadResult(
           meta: null,
@@ -182,13 +190,20 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
       builder: (_) => ContentLlmConfigSheet(
         controller: widget.controller,
         onConfigSaved: (cfg) {
-          if (mounted) {
-            setState(() => _llmConfig = cfg);
+          if (!mounted) return;
+          final switched = !_llmConfig.hasSameServiceTarget(cfg);
+          setState(() => _llmConfig = cfg);
+          if (switched && (_messages.isNotEmpty || _aiLoading)) {
+            _clearChat();
+            SmartDialog.showToast('已切换 AI 服务并开启新对话');
           }
         },
         onAccountChanged: (acc) {
-          if (mounted) {
-            setState(() => _accountSelection = acc);
+          if (!mounted) return;
+          final changed = _accountSelection != acc;
+          setState(() => _accountSelection = acc);
+          if (changed) {
+            _clearChat();
             _loadVideoContent();
           }
         },
@@ -201,12 +216,14 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
     required int seconds,
     int? aid,
     int? cid,
+    int? part,
     String? title,
     String? cover,
   }) async {
     final safeSeconds = seconds < 0 ? 0 : seconds;
-    if (bvid.toLowerCase() == widget.bvid.toLowerCase() &&
-        widget.onSeek != null) {
+    final sameVideo = bvid.toLowerCase() == widget.bvid.toLowerCase();
+    final samePart = part == null || part == widget.part;
+    if (sameVideo && samePart && widget.onSeek != null) {
       widget.onSeek!(Duration(seconds: safeSeconds));
       SmartDialog.showToast(
         '已跳转至 ${CitationParser.formatTimestamp(safeSeconds)}',
@@ -220,6 +237,7 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
         bvid: bvid,
         aid: aid,
         cid: cid,
+        part: part,
         title: title,
         cover: cover,
         progressMs: safeSeconds * 1000,
@@ -236,7 +254,15 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
     var resolvedCover = cover;
     final meta = _cache.getMeta(bvid);
     if (meta != null) {
-      resolvedCid ??= meta.pages.firstOrNull?.cid;
+      if (resolvedCid == null || resolvedCid <= 0) {
+        if (part != null && part > 0) {
+          resolvedCid = meta.pages
+              .firstWhereOrNull((p) => p.page == part)
+              ?.cid;
+        } else {
+          resolvedCid = meta.pages.firstOrNull?.cid;
+        }
+      }
       resolvedAid ??= meta.aid;
       resolvedTitle ??= meta.title;
       resolvedCover ??= meta.cover;
@@ -280,6 +306,7 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
   }
 
   void _clearChat() {
+    _aiSessionSeq++;
     _aiCancelToken?.cancel();
     _aiCancelToken = null;
     setState(() {
@@ -306,6 +333,8 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
     _aiCancelToken?.cancel();
     final cancelToken = CancelToken();
     _aiCancelToken = cancelToken;
+    final sessionSeq = _aiSessionSeq;
+    final reqSeq = ++_aiRequestSeq;
 
     setState(() {
       _messages.add(
@@ -332,7 +361,12 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
         contextOverride: contextText,
         cancelToken: cancelToken,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          sessionSeq != _aiSessionSeq ||
+          reqSeq != _aiRequestSeq ||
+          cancelToken.isCancelled) {
+        return;
+      }
       setState(() {
         _messages.add(
           AiChatTurn(
@@ -343,7 +377,12 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
         );
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted ||
+          sessionSeq != _aiSessionSeq ||
+          reqSeq != _aiRequestSeq ||
+          cancelToken.isCancelled) {
+        return;
+      }
       setState(() {
         _messages.add(
           AiChatTurn(
@@ -355,10 +394,12 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
         );
       });
     } finally {
-      if (_aiCancelToken == cancelToken) {
-        _aiCancelToken = null;
-      }
-      if (mounted) {
+      if (mounted &&
+          sessionSeq == _aiSessionSeq &&
+          reqSeq == _aiRequestSeq) {
+        if (_aiCancelToken == cancelToken) {
+          _aiCancelToken = null;
+        }
         setState(() => _aiLoading = false);
         _scrollChatToBottom();
       }
@@ -965,11 +1006,23 @@ class _VideoCompanionSheetState extends State<VideoCompanionSheet> {
                               child: MarkdownCitationView(
                                 markdown: turn.content,
                                 videoDurationsSec: durationsMap,
+                                videoPartDurationsSec: {
+                                  if (meta.pages.isNotEmpty)
+                                    meta.bvid: {
+                                      for (final p in meta.pages)
+                                        if (p.page > 0 && p.duration > 0)
+                                          p.page: p.duration,
+                                    },
+                                },
                                 onTapCitation: (seg) => _jumpToTimestamp(
                                   bvid: seg.bvid,
                                   seconds: seg.seconds,
                                   aid: meta.aid,
-                                  cid: _readResult?.content?.cid,
+                                  part: seg.part,
+                                  cid: seg.part == null ||
+                                          seg.part == widget.part
+                                      ? _readResult?.content?.cid
+                                      : null,
                                   title: meta.title,
                                   cover: meta.cover,
                                 ),
