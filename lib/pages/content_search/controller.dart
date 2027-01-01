@@ -258,7 +258,7 @@ class ContentSearchController extends GetxController {
     _favFoldersRequestSeq++;
     favFolders.clear();
     isLoadingFavFolders.value = false;
-    _scopeTargets.remove(.fav);
+    _scopeTargets.remove(ContentSearchScope.fav);
     if (scope.value == .fav) {
       scopeTargetController.clear();
     }
